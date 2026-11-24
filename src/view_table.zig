@@ -1,6 +1,8 @@
+const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const theme = @import("theme.zig");
+const assert = std.debug.assert;
 
 pub const row_h = 26;
 pub const row_radius = theme.radius.row;
@@ -12,6 +14,7 @@ pub fn rowFill(c: *ui.Context, selected: bool, index: usize) ui.Color {
 }
 
 pub fn cell(c: *ui.Context, w: ?f32, right: bool) ui.Div {
+    if (w) |px| assert(px >= 0);
     var d = ui.div(c).row().h(row_h).itemsCenter().px(6).clip();
     d = if (w) |px| d.w(px) else d.grow().w(0);
     if (right) d = d.justifyEnd();
@@ -19,6 +22,7 @@ pub fn cell(c: *ui.Context, w: ?f32, right: bool) ui.Div {
 }
 
 pub fn head(c: *ui.Context, title: []const u8, w: ?f32, right: bool, active: bool, reversed: bool) bool {
+    assert(title.len > 0);
     const th = c.theme;
     ui.key(c, title);
     var d = cell(c, w, right).gap(3).rounded(theme.radius.chip).control();

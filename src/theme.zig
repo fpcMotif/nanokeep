@@ -1,6 +1,8 @@
+const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const Color = ui.Color;
+const assert = std.debug.assert;
 
 pub const Hue = enum { violet, sand, lime, yellow, red, neutral };
 
@@ -78,8 +80,8 @@ pub const dark: Palette = .{
     .glass_tint = Color.hex(0xb66bf0).alpha(0.06),
 };
 
-pub fn of(c: *ui.Context) Palette {
-    return if (c.theme.dark) dark else light;
+pub fn of(c: *ui.Context) *const Palette {
+    return if (c.theme.dark) &dark else &light;
 }
 
 pub fn apply(c: *ui.Context) void {
@@ -133,6 +135,8 @@ pub const space = struct {
 };
 
 pub fn inner(outer: f32, pad: f32) f32 {
+    assert(outer >= 0);
+    assert(pad >= 0);
     return @max(outer - pad, radius.chip);
 }
 

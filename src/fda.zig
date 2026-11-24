@@ -5,6 +5,7 @@ const Object = objc.Object;
 const SEL = objc.SEL;
 const CGRect = objc.CGRect;
 const CGPoint = objc.CGPoint;
+const assert = std.debug.assert;
 
 extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
 extern "c" fn close(fd: c_int) c_int;
@@ -135,29 +136,14 @@ pub const Guide = struct {
     }
 
     pub fn build(g: *Guide) void {
+        assert(g.panel == null);
+        assert(g.controller == null);
         const pool = objc.Pool.push();
         defer pool.pop();
-        const path = g.dragPath();
-        const panel_class = objc.defineClass(.{ .name = "NanokeepGuidePanel", .superclass = "NSPanel", .methods = &.{} });
-        const panel = objc.msg(Object, objc.msg(Object, panel_class, "alloc", .{}), "initWithContentRect:styleMask:backing:defer:", .{
-            rect(0, 0, panel_w, panel_h), @as(objc.NSUInteger, borderless_nonactivating), @as(objc.NSUInteger, NSBackingStoreBuffered), objc.NO,
-        });
-        objc.msg(void, panel, "setReleasedWhenClosed:", .{objc.NO});
-        objc.msg(void, panel, "setFloatingPanel:", .{objc.YES});
-        objc.msg(void, panel, "setHidesOnDeactivate:", .{objc.NO});
-        objc.msg(void, panel, "setLevel:", .{@as(objc.NSInteger, floating_level)});
-        objc.msg(void, panel, "setOpaque:", .{objc.NO});
-        objc.msg(void, panel, "setBackgroundColor:", .{objc.msg(Object, objc.class("NSColor"), "clearColor", .{})});
-        objc.msg(void, panel, "setHasShadow:", .{objc.YES});
-        objc.msg(void, panel, "setMovableByWindowBackground:", .{objc.YES});
-        objc.msg(void, panel, "setCollectionBehavior:", .{@as(objc.NSUInteger, 1 | (1 << 8))});
 
-        const controller_class = objc.defineClass(.{ .name = "NanokeepGuideController", .methods = &.{
-            .{ .name = "poll:", .imp = &pollAction, .types = "v@:@" },
-            .{ .name = "dismiss:", .imp = &dismissAction, .types = "v@:@" },
-        } });
-        const controller = objc.msg(Object, controller_class, "new", .{});
-        objc.setZig(controller, g);
+        const path = g.dragPath();
+        const panel = createGuidePanel();
+        const controller = createGuideController(g);
 
         const glass = objc.msg(Object, objc.msg(Object, objc.class("NSVisualEffectView"), "alloc", .{}), "initWithFrame:", .{rect(0, 0, panel_w, panel_h)});
         objc.msg(void, glass, "setMaterial:", .{@as(objc.NSInteger, 6)});
@@ -180,21 +166,7 @@ pub const Guide = struct {
         objc.msg(void, x, "setFrame:", .{rect(panel_w - 30, 80, 16, 16)});
         add(glass, x);
 
-        const card_class = objc.defineClass(.{ .name = "NanokeepDragCard", .superclass = "NSView", .protocols = &.{"NSDraggingSource"}, .methods = &.{
-            .{ .name = "mouseDown:", .imp = &cardMouseDown, .types = "v@:@" },
-            .{ .name = "hitTest:", .imp = &cardHitTest, .types = "@@:{CGPoint=dd}" },
-            .{ .name = "draggingSession:sourceOperationMaskForDraggingContext:", .imp = &cardMask, .types = "Q@:@q" },
-        } });
-        const card = objc.msg(Object, objc.msg(Object, card_class, "alloc", .{}), "initWithFrame:", .{rect(14, 32, panel_w - 28, 38)});
-        objc.setZig(card, g);
-        objc.msg(void, card, "setWantsLayer:", .{objc.YES});
-        const card_layer = objc.msg(Object, card, "layer", .{});
-        objc.msg(void, card_layer, "setCornerRadius:", .{@as(f64, 8)});
-        const tint = objc.msg(Object, objc.class("NSColor"), "colorWithWhite:alpha:", .{ @as(f64, 0.5), @as(f64, 0.14) });
-        objc.msg(void, card_layer, "setBackgroundColor:", .{objc.msg(*anyopaque, tint, "CGColor", .{})});
-        add(card, imageView(icon(path), rect(10, 8, 22, 22)));
-        add(card, label("nanokeep", 12, 0.23, "labelColor", rect(40, 10, 200, 17)));
-        add(card, imageView(symbol("line.3.horizontal"), rect(panel_w - 28 - 26, 11, 14, 14)));
+        const card = createDragCard(g, path);
         add(glass, card);
         objc.release(card);
 
@@ -207,6 +179,7 @@ pub const Guide = struct {
         g.arrow = arrow;
         g.card = card;
         g.footer = footer;
+        assert(g.panel != null and g.controller != null);
     }
 
     fn place(g: *Guide) void {
@@ -319,4 +292,50 @@ fn label(text: []const u8, size: f64, weight: f64, color: [:0]const u8, frame: C
 
 fn add(parent: Object, child: Object) void {
     objc.msg(void, parent, "addSubview:", .{child});
+}
+
+fn createGuidePanel() Object {
+    const panel_class = objc.defineClass(.{ .name = "NanokeepGuidePanel", .superclass = "NSPanel", .methods = &.{} });
+    const panel = objc.msg(Object, objc.msg(Object, panel_class, "alloc", .{}), "initWithContentRect:styleMask:backing:defer:", .{
+        rect(0, 0, panel_w, panel_h), @as(objc.NSUInteger, borderless_nonactivating), @as(objc.NSUInteger, NSBackingStoreBuffered), objc.NO,
+    });
+    objc.msg(void, panel, "setReleasedWhenClosed:", .{objc.NO});
+    objc.msg(void, panel, "setFloatingPanel:", .{objc.YES});
+    objc.msg(void, panel, "setHidesOnDeactivate:", .{objc.NO});
+    objc.msg(void, panel, "setLevel:", .{@as(objc.NSInteger, floating_level)});
+    objc.msg(void, panel, "setOpaque:", .{objc.NO});
+    objc.msg(void, panel, "setBackgroundColor:", .{objc.msg(Object, objc.class("NSColor"), "clearColor", .{})});
+    objc.msg(void, panel, "setHasShadow:", .{objc.YES});
+    objc.msg(void, panel, "setMovableByWindowBackground:", .{objc.YES});
+    objc.msg(void, panel, "setCollectionBehavior:", .{@as(objc.NSUInteger, 1 | (1 << 8))});
+    return panel;
+}
+
+fn createGuideController(g: *Guide) Object {
+    const controller_class = objc.defineClass(.{ .name = "NanokeepGuideController", .methods = &.{
+        .{ .name = "poll:", .imp = &pollAction, .types = "v@:@" },
+        .{ .name = "dismiss:", .imp = &dismissAction, .types = "v@:@" },
+    } });
+    const controller = objc.msg(Object, controller_class, "new", .{});
+    objc.setZig(controller, g);
+    return controller;
+}
+
+fn createDragCard(g: *Guide, path: []const u8) Object {
+    const card_class = objc.defineClass(.{ .name = "NanokeepDragCard", .superclass = "NSView", .protocols = &.{"NSDraggingSource"}, .methods = &.{
+        .{ .name = "mouseDown:", .imp = &cardMouseDown, .types = "v@:@" },
+        .{ .name = "hitTest:", .imp = &cardHitTest, .types = "@@:{CGPoint=dd}" },
+        .{ .name = "draggingSession:sourceOperationMaskForDraggingContext:", .imp = &cardMask, .types = "Q@:@q" },
+    } });
+    const card = objc.msg(Object, objc.msg(Object, card_class, "alloc", .{}), "initWithFrame:", .{rect(14, 32, panel_w - 28, 38)});
+    objc.setZig(card, g);
+    objc.msg(void, card, "setWantsLayer:", .{objc.YES});
+    const card_layer = objc.msg(Object, card, "layer", .{});
+    objc.msg(void, card_layer, "setCornerRadius:", .{@as(f64, 8)});
+    const tint = objc.msg(Object, objc.class("NSColor"), "colorWithWhite:alpha:", .{ @as(f64, 0.5), @as(f64, 0.14) });
+    objc.msg(void, card_layer, "setBackgroundColor:", .{objc.msg(*anyopaque, tint, "CGColor", .{})});
+    add(card, imageView(icon(path), rect(10, 8, 22, 22)));
+    add(card, label("nanokeep", 12, 0.23, "labelColor", rect(40, 10, 200, 17)));
+    add(card, imageView(symbol("line.3.horizontal"), rect(panel_w - 28 - 26, 11, 14, 14)));
+    return card;
 }

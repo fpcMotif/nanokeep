@@ -1,4 +1,5 @@
 const std = @import("std");
+const assert = std.debug.assert;
 
 const max_query = 32;
 const max_text = 128;
@@ -17,6 +18,7 @@ const chars_per_length_point = 8;
 const Scores = [max_typos + 1][max_query + 1]i32;
 
 fn bonus(text: []const u8, j: usize) i32 {
+    assert(j < text.len);
     if (j == 0) return word_bonus;
     const prev = text[j - 1];
     if (std.mem.indexOfScalar(u8, " -_./()[]:", prev) != null) return word_bonus;
@@ -25,21 +27,33 @@ fn bonus(text: []const u8, j: usize) i32 {
 }
 
 fn lettersMissing(query: []const u8, text: []const u8) usize {
-    var have: [256]bool = @splat(false);
-    for (text) |c| have[std.ascii.toLower(c)] = true;
+    assert(query.len <= max_query);
+    assert(text.len <= max_text);
+    var have: [4]u64 = @splat(0);
+    for (text) |raw| {
+        const c = std.ascii.toLower(raw);
+        have[c >> 6] |= @as(u64, 1) << @intCast(c & 63);
+    }
     var missing: usize = 0;
-    for (query) |c| missing += @intFromBool(!have[std.ascii.toLower(c)]);
+    for (query) |c| {
+        missing += @intFromBool((have[c >> 6] >> @intCast(c & 63)) & 1 == 0);
+    }
     return missing;
 }
 
 pub fn score(query_in: []const u8, text_in: []const u8) ?i32 {
     if (query_in.len == 0) return 0;
-    const query = query_in[0..@min(query_in.len, max_query)];
+    const qlen = @min(query_in.len, max_query);
+    var qbuf: [max_query]u8 = undefined;
+    for (query_in[0..qlen], 0..) |c, i| qbuf[i] = std.ascii.toLower(c);
+    const query = qbuf[0..qlen];
     const text = text_in[0..@min(text_in.len, max_text)];
     const typos = @min((query.len - 1) / 4, max_typos);
     if (text.len == 0 or lettersMissing(query, text) > typos) return null;
 
     const q = query.len;
+    assert(q > 0 and q <= max_query);
+    assert(typos <= max_typos);
     var ending_here: Scores = @splat(@splat(unreached));
     var run_start_bonus: Scores = @splat(@splat(0));
     var best: Scores = @splat(@splat(unreached));
@@ -51,7 +65,7 @@ pub fn score(query_in: []const u8, text_in: []const u8) ?i32 {
         for (0..typos + 1) |s| {
             var i = q;
             while (i > 0) : (i -= 1) {
-                if (std.ascii.toLower(query[i - 1]) != c) {
+                if (query[i - 1] != c) {
                     ending_here[s][i] = unreached;
                     continue;
                 }
@@ -82,6 +96,8 @@ pub fn score(query_in: []const u8, text_in: []const u8) ?i32 {
 }
 
 fn skipTypos(best: *Scores, typos: usize, q: usize) void {
+    assert(typos <= max_typos);
+    assert(q <= max_query);
     for (1..typos + 1) |s| {
         for (1..q + 1) |i| best[s][i] = @max(best[s][i], best[s - 1][i - 1] - typo_cost);
     }

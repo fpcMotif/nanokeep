@@ -1,10 +1,19 @@
 const std = @import("std");
 const nanoui = @import("nanoui");
 const objc = nanoui.objc;
+const assert = std.debug.assert;
 
 const CFRef = *anyopaque;
 const CFIndex = isize;
+const max_io_services: u32 = 4096;
+const temp_ttl_ns: u64 = 10 * std.time.ns_per_s;
+const clock_uptime_raw: c_int = 8;
 
+var temp_lock: std.atomic.Value(bool) = .init(false);
+var cached_temps: Temps = .{};
+var cached_at_ns: u64 = 0;
+
+extern "c" fn clock_gettime_nsec_np(clock: c_int) u64;
 extern "c" fn CFRelease(ref: CFRef) void;
 extern "c" fn CFRetain(ref: CFRef) CFRef;
 extern "c" fn CFGetTypeID(ref: CFRef) usize;
@@ -31,6 +40,7 @@ extern "c" const kCFTypeDictionaryKeyCallBacks: opaque {};
 extern "c" const kCFTypeDictionaryValueCallBacks: opaque {};
 
 extern "c" fn IOServiceMatching(name: [*:0]const u8) ?CFRef;
+extern "c" fn IOServiceNameMatching(name: [*:0]const u8) ?CFRef;
 extern "c" fn IOServiceGetMatchingServices(port: c_uint, matching: CFRef, it: *c_uint) c_int;
 extern "c" fn IOServiceGetMatchingService(port: c_uint, matching: CFRef) c_uint;
 extern "c" fn IOIteratorNext(it: c_uint) c_uint;
@@ -104,14 +114,17 @@ fn property(entry: c_uint, key: []const u8) ?CFRef {
 }
 
 fn each(class: [*:0]const u8, ctx: anytype, comptime f: fn (@TypeOf(ctx), c_uint) void) void {
+    assert(class[0] != 0);
     const matching = IOServiceMatching(class) orelse return;
     var it: c_uint = 0;
     if (IOServiceGetMatchingServices(0, matching, &it) != 0) return;
     defer _ = IOObjectRelease(it);
-    while (true) {
+
+    for (0..max_io_services) |_| {
         const entry = IOIteratorNext(it);
         if (entry == 0) break;
         defer _ = IOObjectRelease(entry);
+
         f(ctx, entry);
     }
 }
@@ -172,6 +185,21 @@ pub fn serial(buf: []u8) []const u8 {
     return text(v, buf);
 }
 
+pub fn productName(buf: []u8) []const u8 {
+    const matching = IOServiceNameMatching("product") orelse return "";
+    const entry = IOServiceGetMatchingService(0, matching);
+    if (entry == 0) return "";
+    defer _ = IOObjectRelease(entry);
+    for ([_][]const u8{ "product-name", "product-description" }) |k| {
+        if (property(entry, k)) |v| {
+            defer CFRelease(v);
+            const s = text(v, buf);
+            if (s.len > 0) return s;
+        }
+    }
+    return "";
+}
+
 pub const Temps = struct {
     cpu: f32 = 0,
     cpu_max: f32 = 0,
@@ -186,24 +214,9 @@ pub const Thermometer = struct {
     tried: bool = false,
     sensors: [64]Sensor = undefined,
     count: usize = 0,
-    started: bool = false,
-    thread: ?std.Thread = null,
-    latest: std.atomic.Value(u64) = .init(0),
-    stop: std.atomic.Value(bool) = .init(false),
-    mutex: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER,
-    cond: std.c.pthread_cond_t = std.c.PTHREAD_COND_INITIALIZER,
-
-    const every_seconds = 10;
+    latest: Temps = .{},
 
     pub fn deinit(t: *Thermometer) void {
-        if (t.thread) |th| {
-            _ = std.c.pthread_mutex_lock(&t.mutex);
-            t.stop.store(true, .release);
-            _ = std.c.pthread_cond_signal(&t.cond);
-            _ = std.c.pthread_mutex_unlock(&t.mutex);
-            th.join();
-            t.thread = null;
-        }
         for (t.sensors[0..t.count]) |s| CFRelease(s.service);
         t.count = 0;
         if (t.client) |c| CFRelease(c);
@@ -255,45 +268,25 @@ pub const Thermometer = struct {
     }
 
     pub fn read(t: *Thermometer) Temps {
-        if (!t.started) {
-            t.started = true;
-            t.thread = std.Thread.spawn(.{}, watch, .{t}) catch null;
+        const now = clock_gettime_nsec_np(clock_uptime_raw);
+        while (temp_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {}
+        const fresh = cached_at_ns != 0 and now -| cached_at_ns < temp_ttl_ns;
+        const snap = cached_temps;
+        temp_lock.store(false, .release);
+        if (fresh) {
+            t.latest = snap;
+            return snap;
         }
-        return unpack(t.latest.load(.acquire));
+        const got = t.measure();
+        t.latest = got;
+        while (temp_lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {}
+        cached_temps = got;
+        cached_at_ns = clock_gettime_nsec_np(clock_uptime_raw);
+        temp_lock.store(false, .release);
+        return got;
     }
 
-    fn watch(t: *Thermometer) void {
-        while (!t.stop.load(.acquire)) {
-            t.latest.store(pack(t.measure()), .release);
-            var until: std.c.timespec = undefined;
-            _ = std.c.clock_gettime(.REALTIME, &until);
-            until.sec += every_seconds;
-            _ = std.c.pthread_mutex_lock(&t.mutex);
-            if (!t.stop.load(.acquire)) _ = std.c.pthread_cond_timedwait(&t.cond, &t.mutex, &until);
-            _ = std.c.pthread_mutex_unlock(&t.mutex);
-        }
-    }
-
-    fn pack(temps: Temps) u64 {
-        const c: u64 = @intFromFloat(@round(temps.cpu * centi));
-        const m: u64 = @intFromFloat(@round(temps.cpu_max * centi));
-        const s: u64 = @intFromFloat(@round(temps.storage * centi));
-        return c | (m << field_bits) | (s << 2 * field_bits) | (@as(u64, @intFromBool(temps.found)) << 3 * field_bits);
-    }
-
-    fn unpack(v: u64) Temps {
-        const part = struct {
-            fn f(x: u64, shift: u6) f32 {
-                return @as(f32, @floatFromInt(@as(u16, @truncate(x >> shift)))) / centi;
-            }
-        }.f;
-        return .{ .cpu = part(v, 0), .cpu_max = part(v, field_bits), .storage = part(v, 2 * field_bits), .found = (v >> 3 * field_bits) & 1 != 0 };
-    }
-
-    const centi = 100;
-    const field_bits = 16;
-
-    fn measure(t: *Thermometer) Temps {
+    pub fn measure(t: *Thermometer) Temps {
         var out: Temps = .{};
         _ = t.open() orelse return out;
         var cpu_sum: f64 = 0;
@@ -368,7 +361,7 @@ pub const Thermal = enum(u8) {
 pub fn thermal() Thermal {
     const info = objc.msg(objc.Object, objc.class("NSProcessInfo"), "processInfo", .{});
     const v = objc.msg(objc.NSInteger, info, "thermalState", .{});
-    return @enumFromInt(@as(u8, @intCast(std.math.clamp(v, 0, 3))));
+    return @fromBackingInt(@intCast(@as(u8, @intCast(std.math.clamp(v, 0, 3)))));
 }
 
 pub const Assertion = struct {
@@ -418,6 +411,7 @@ pub fn assertions(out: []Assertion) usize {
         out[count] = a;
         count += 1;
     }
+    assert(count <= out.len);
     return count;
 }
 

@@ -1,7 +1,9 @@
 const std = @import("std");
 const nanoui = @import("nanoui");
+const surface = @import("surface.zig");
 const app_mod = @import("app.zig");
 const App = app_mod.App;
+const assert = std.debug.assert;
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn clock_gettime_nsec_np(clock: c_int) u64;
@@ -12,7 +14,8 @@ pub fn seconds() f64 {
     return @as(f64, @floatFromInt(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))) / std.time.ns_per_s;
 }
 
-pub fn start(a: *App, app: *nanoui.App) !*nanoui.Window {
+pub fn start(a: *App, app: *nanoui.App) !*surface.Window {
+    assert(a.window == null);
     a.listen();
     a.clock = seconds;
     a.async_sampling = true;
@@ -21,7 +24,7 @@ pub fn start(a: *App, app: *nanoui.App) !*nanoui.Window {
     a.usage.load();
     nanoui.objc.dispatchMain(a, loadApps);
     nanoui.objc.dispatchMain(a, heartbeat);
-    const w = try app.newWindow(.{
+    const w = try surface.Window.create(app, .{
         .title = "nanokeep",
         .width = app_mod.window_w,
         .height = app_mod.window_h,
@@ -30,15 +33,18 @@ pub fn start(a: *App, app: *nanoui.App) !*nanoui.Window {
         .content = .{ .view = .init(a, @import("view.zig").view) },
     });
     a.window = w;
+    assert(a.window != null);
     return w;
 }
 
 fn loadApps(ctx: ?*anyopaque) callconv(.c) void {
+    assert(ctx != null);
     const a: *App = @ptrCast(@alignCast(ctx));
     a.inventory.load();
 }
 
 fn heartbeat(ctx: ?*anyopaque) callconv(.c) void {
+    assert(ctx != null);
     const a: *App = @ptrCast(@alignCast(ctx));
     a.heartbeat(seconds());
     nanoui.objc.dispatchAfter(@as(u64, @intFromFloat(app_mod.hidden_interval)) * std.time.ns_per_s, a, heartbeat);
@@ -47,13 +53,23 @@ fn heartbeat(ctx: ?*anyopaque) callconv(.c) void {
 pub fn main(init: std.process.Init) !void {
     const home: [:0]const u8 = if (getenv("HOME")) |h| std.mem.span(h) else "/";
     const tmpdir: []const u8 = if (getenv("TMPDIR")) |t| std.mem.span(t) else "";
+    assert(home.len > 0);
+
     const user_apps = try std.fmt.allocPrint(init.gpa, "{s}/Applications", .{home});
     defer init.gpa.free(user_apps);
+
     const app_dirs = [_][]const u8{ "/Applications", user_apps };
+
     const app = try nanoui.App.create(init, .{ .name = "nanokeep" });
     defer app.destroy();
-    var a: App = .init(init.gpa, home, tmpdir, &app_dirs);
+
+    const a = try init.gpa.create(App);
+    defer init.gpa.destroy(a);
+    a.initInPlace(init.gpa, home, tmpdir, &app_dirs);
     defer a.deinit();
-    _ = try start(&a, app);
+
+    const w = try start(a, app);
+    defer w.destroy();
     try app.run();
+    assert(app.stopping or app.flags.snapshot != null or app.flags.generate_dir != null);
 }

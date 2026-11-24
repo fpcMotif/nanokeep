@@ -7,6 +7,7 @@ const app_mod = @import("app.zig");
 const card = @import("view_card.zig");
 const hw = @import("view_hw.zig");
 const App = app_mod.App;
+const assert = std.debug.assert;
 
 const theme = @import("theme.zig");
 
@@ -72,6 +73,7 @@ pub fn view(a: *App, c: *ui.Context) void {
         const root = ui.div(c).row().sizeFull().bg(th.background).clip();
         defer root.end();
         sidebar(c, a);
+        a.refreshForPage();
         const main = ui.div(c).column().grow().w(0).hFull().clip();
         defer main.end();
         switch (a.page) {
@@ -114,7 +116,7 @@ fn sidebar(c: *ui.Context, a: *App) void {
     var b: [32]u8 = undefined;
     const frame = ui.div(c).column().w(228).hFull().pl(theme.space.md).py(theme.space.md);
     defer frame.end();
-    const side = ui.div(c).column().wFull().grow().p(side_pad).gap(1).rounded(theme.radius.panel).border(theme.of(c).sep).borderW(0.5).glass(.{ .tint = theme.of(c).glass_tint });
+    const side = ui.div(c).column().wFull().grow().px(side_pad).pb(side_pad).pt(36).gap(1).rounded(theme.radius.panel).border(theme.of(c).sep).borderW(0.5).glass(.{ .tint = theme.of(c).glass_tint });
     defer side.end();
     navItem(c, a, .overview, "square.grid.2x2", "Overview", "");
     navItem(c, a, .processes, "list.bullet", "Processes", c.print("{d}", .{a.sampler.procs.items.len}));
@@ -195,7 +197,9 @@ const Tile = struct {
     tag_color: ui.Color = .white,
 };
 
-fn tile(c: *ui.Context, a: *App, t: Tile) void {
+fn tile(c: *ui.Context, a: *App, t: *const Tile) void {
+    assert(t.title.len > 0);
+    assert(t.max > 0);
     const th = c.theme;
     ui.key(c, t.title);
     const box = theme.surface(c, ui.div(c).column().grow().w(0).p(card.pad).gap(theme.space.lg), card.radius).control().hover(th.surface.mix(theme.hue(c, t.tint), 0.045));
@@ -222,134 +226,144 @@ fn split(text: []const u8) [2][]const u8 {
 }
 
 fn overview(c: *ui.Context, a: *App) void {
-    const m = &a.metrics;
-    const sy = a.sampler.system;
-    var b: [8][32]u8 = undefined;
     card.pageHeader(c, a, "Overview", a.machine.name.get(), true);
     const body = ui.div(c).column().wFull().grow().scrollY().px(20).pb(20).gap(14);
     defer body.end();
     var tiles: TileRows = .{ .per_row = if (narrow(c)) 2 else 3 };
-    {
-        tiles.next(c);
-        tile(c, a, .{
-            .page = .cpu,
-            .icon = "cpu",
-            .tint = card.cpu_tint,
-            .title = "CPU",
-            .label = "Now",
-            .value = c.print("{d:.0}", .{m.cpu.busy()}),
-            .unit = "%",
-            .stats = .{ .{ .label = "User", .value = c.print("{d:.0}%", .{m.cpu.user}) }, .{ .label = "System", .value = c.print("{d:.0}%", .{m.cpu.system}) }, .{ .label = "Temperature", .value = hw.temp(c, m.temps.cpu) } },
-            .series = &hw.cpu_series,
-        });
-        const used = split(size(c, m.memory.used()));
-        tiles.next(c);
-        tile(c, a, .{
-            .page = .memory,
-            .icon = "memorychip",
-            .tint = card.memory_tint,
-            .title = "Memory",
-            .label = c.print("In use of {s}", .{procs.bytes(&b[1], m.memory.total)}),
-            .value = used[0],
-            .unit = used[1],
-            .stats = .{ .{ .label = "App", .value = size(c, m.memory.app) }, .{ .label = "Wired", .value = size(c, m.memory.wired) }, .{ .label = "Compressed", .value = size(c, m.memory.compressed) } },
-            .series = &hw.memory_series,
-            .max = 1,
-            .tag = if (m.memory.level != .normal) m.memory.level.title() else null,
-            .tag_color = hw.pressureColor(c, m.memory.level),
-        });
-        const start = since(a);
-        tiles.next(c);
-        tile(c, a, .{
-            .page = .gpu,
-            .icon = "cube",
-            .tint = card.gpu_tint,
-            .title = "GPU",
-            .label = a.machine.chip.get(),
-            .value = c.print("{d:.1}", .{m.gpu.device}),
-            .unit = "%",
-            .stats = .{ .{ .label = "Memory", .value = size(c, m.gpu.in_use) }, .{ .label = "Average", .value = c.print("{d:.0}%", .{m.history.average(start, "gpu")}) }, .{ .label = "Peak", .value = c.print("{d:.0}%", .{m.history.peak(start, "gpu")}) } },
-            .series = &hw.gpu_series,
-        });
-    }
-    {
-        const free = split(size(c, sy.disk_free));
-        tiles.next(c);
-        tile(c, a, .{
-            .page = .disk,
-            .icon = "internaldrive",
-            .tint = card.disk_tint,
-            .title = "Disk",
-            .label = c.print("Free of {s}", .{procs.bytes(&b[1], sy.disk_total)}),
-            .value = free[0],
-            .unit = free[1],
-            .stats = .{ .{ .label = "Reading", .value = rate(c, m.disk.read) }, .{ .label = "Writing", .value = rate(c, m.disk.write) }, .{ .label = "Written", .value = size(c, m.disk.written_total) } },
-            .series = &hw.disk_series,
-            .max = hw.diskMax(a),
-        });
-        const down = split(rate(c, m.net.in));
-        tiles.next(c);
-        tile(c, a, .{
-            .page = .network,
-            .icon = "network",
-            .tint = card.network_tint,
-            .title = "Network",
-            .label = "Downloading",
-            .value = down[0],
-            .unit = down[1],
-            .stats = .{ .{ .label = "Uploading", .value = rate(c, m.net.out) }, .{ .label = "Received", .value = size(c, m.net.received) }, .{ .label = "Sent", .value = c.print("{s}", .{procs.bytes(&b[0], m.net.sent)}) } },
-            .series = &@import("view_net.zig").series,
-            .max = @import("view_net.zig").netMax(a),
-        });
-        const drawing = split(watts(c, sy.power));
-        tiles.next(c);
-        tile(c, a, .{
-            .page = .energy,
-            .icon = "bolt.fill",
-            .tint = card.energy_tint,
-            .title = "Power",
-            .label = "Apps drawing",
-            .value = drawing[0],
-            .unit = drawing[1],
-            .stats = .{ .{ .label = "Average", .value = c.print("{s}", .{metrics.watts(&b[2], m.history.average(since(a), "power"))}) }, .{ .label = "Processor", .value = hw.temp(c, m.temps.cpu) }, .{ .label = "Thermal", .value = m.thermal.title() } },
-            .series = &hw.power_series,
-            .max = hw.powerMax(a),
-        });
-    }
+    overviewComputeTiles(c, a, &tiles);
+    overviewIoTiles(c, a, &tiles);
     tiles.end();
-    {
-        var r = card.pair(c);
-        defer r.end();
-        hw.memoryByType(c, a);
-        {
-            const box = card.half(c);
-            defer box.end();
-            {
-                const h = card.head(c, "square.grid.2x2", card.memory_tint, "Memory by App");
-                defer h.end();
-                var total: u64 = 0;
-                for (a.everyone.groups.items) |g| total += g.memory;
-                ui.text(c, c.print("{s} in all", .{procs.bytes(&b[0], total)}), .{ .size = 11.5, .color = c.theme.muted });
-            }
-            card.treemap(c, a, 104);
-        }
-        if (narrow(c)) {
-            r.end();
-            ui.key(c, "energy-row");
-            r = card.pair(c);
-        }
-        {
-            const box = card.half(c);
-            defer box.end();
-            {
-                const h = card.head(c, "bolt.fill", card.energy_tint, "Energy by App");
-                defer h.end();
-                ui.text(c, c.print("{s} in all", .{metrics.watts(&b[0], sy.power)}), .{ .size = 11.5, .color = c.theme.muted });
-            }
-            card.energyRows(c, a, 4);
-        }
-    }
+    overviewSummaryRow(c, a);
     cleanupCard(c, a);
+}
+
+fn overviewComputeTiles(c: *ui.Context, a: *App, tiles: *TileRows) void {
+    const m = &a.metrics;
+    var b: [32]u8 = undefined;
+    tiles.next(c);
+    tile(c, a, &.{
+        .page = .cpu,
+        .icon = "cpu",
+        .tint = card.cpu_tint,
+        .title = "CPU",
+        .label = "Now",
+        .value = c.print("{d:.0}", .{m.cpu.busy()}),
+        .unit = "%",
+        .stats = .{ .{ .label = "User", .value = c.print("{d:.0}%", .{m.cpu.user}) }, .{ .label = "System", .value = c.print("{d:.0}%", .{m.cpu.system}) }, .{ .label = "Temperature", .value = hw.temp(c, m.temps.cpu) } },
+        .series = &hw.cpu_series,
+    });
+    const used = split(size(c, m.memory.used()));
+    tiles.next(c);
+    tile(c, a, &.{
+        .page = .memory,
+        .icon = "memorychip",
+        .tint = card.memory_tint,
+        .title = "Memory",
+        .label = c.print("In use of {s}", .{procs.bytes(&b, m.memory.total)}),
+        .value = used[0],
+        .unit = used[1],
+        .stats = .{ .{ .label = "App", .value = size(c, m.memory.app) }, .{ .label = "Wired", .value = size(c, m.memory.wired) }, .{ .label = "Compressed", .value = size(c, m.memory.compressed) } },
+        .series = &hw.memory_series,
+        .max = 1,
+        .tag = if (m.memory.level != .normal) m.memory.level.title() else null,
+        .tag_color = hw.pressureColor(c, m.memory.level),
+    });
+    const start = since(a);
+    tiles.next(c);
+    tile(c, a, &.{
+        .page = .gpu,
+        .icon = "cube",
+        .tint = card.gpu_tint,
+        .title = "GPU",
+        .label = a.machine.chip.get(),
+        .value = c.print("{d:.1}", .{m.gpu.device}),
+        .unit = "%",
+        .stats = .{ .{ .label = "Memory", .value = size(c, m.gpu.in_use) }, .{ .label = "Average", .value = c.print("{d:.0}%", .{m.history.average(start, "gpu")}) }, .{ .label = "Peak", .value = c.print("{d:.0}%", .{m.history.peak(start, "gpu")}) } },
+        .series = &hw.gpu_series,
+    });
+}
+
+fn overviewIoTiles(c: *ui.Context, a: *App, tiles: *TileRows) void {
+    const m = &a.metrics;
+    const sy = a.sampler.system;
+    var b: [3][32]u8 = undefined;
+    const free = split(size(c, sy.disk_free));
+    tiles.next(c);
+    tile(c, a, &.{
+        .page = .disk,
+        .icon = "internaldrive",
+        .tint = card.disk_tint,
+        .title = "Disk",
+        .label = c.print("Free of {s}", .{procs.bytes(&b[1], sy.disk_total)}),
+        .value = free[0],
+        .unit = free[1],
+        .stats = .{ .{ .label = "Reading", .value = rate(c, m.disk.read) }, .{ .label = "Writing", .value = rate(c, m.disk.write) }, .{ .label = "Written", .value = size(c, m.disk.written_total) } },
+        .series = &hw.disk_series,
+        .max = hw.diskMax(a),
+    });
+    const down = split(rate(c, m.net.in));
+    tiles.next(c);
+    tile(c, a, &.{
+        .page = .network,
+        .icon = "network",
+        .tint = card.network_tint,
+        .title = "Network",
+        .label = "Downloading",
+        .value = down[0],
+        .unit = down[1],
+        .stats = .{ .{ .label = "Uploading", .value = rate(c, m.net.out) }, .{ .label = "Received", .value = size(c, m.net.received) }, .{ .label = "Sent", .value = c.print("{s}", .{procs.bytes(&b[0], m.net.sent)}) } },
+        .series = &@import("view_net.zig").series,
+        .max = @import("view_net.zig").netMax(a),
+    });
+    const drawing = split(watts(c, sy.power));
+    tiles.next(c);
+    tile(c, a, &.{
+        .page = .energy,
+        .icon = "bolt.fill",
+        .tint = card.energy_tint,
+        .title = "Power",
+        .label = "Apps drawing",
+        .value = drawing[0],
+        .unit = drawing[1],
+        .stats = .{ .{ .label = "Average", .value = c.print("{s}", .{metrics.watts(&b[2], m.history.average(since(a), "power"))}) }, .{ .label = "Processor", .value = hw.temp(c, m.temps.cpu) }, .{ .label = "Thermal", .value = m.thermal.title() } },
+        .series = &hw.power_series,
+        .max = hw.powerMax(a),
+    });
+}
+
+fn overviewSummaryRow(c: *ui.Context, a: *App) void {
+    const sy = a.sampler.system;
+    var b: [32]u8 = undefined;
+    var r = card.pair(c);
+    defer r.end();
+    hw.memoryByType(c, a);
+    {
+        const box = card.half(c);
+        defer box.end();
+        {
+            const h = card.head(c, "square.grid.2x2", card.memory_tint, "Memory by App");
+            defer h.end();
+            var total: u64 = 0;
+            for (a.everyone.groups.items) |g| total += g.memory;
+            ui.text(c, c.print("{s} in all", .{procs.bytes(&b, total)}), .{ .size = 11.5, .color = c.theme.muted });
+        }
+        card.treemap(c, a, 104);
+    }
+    if (narrow(c)) {
+        r.end();
+        ui.key(c, "energy-row");
+        r = card.pair(c);
+    }
+    {
+        const box = card.half(c);
+        defer box.end();
+        {
+            const h = card.head(c, "bolt.fill", card.energy_tint, "Energy by App");
+            defer h.end();
+            ui.text(c, c.print("{s} in all", .{metrics.watts(&b, sy.power)}), .{ .size = 11.5, .color = c.theme.muted });
+        }
+        card.energyRows(c, a, 4);
+    }
 }
 
 fn since(a: *App) f64 {

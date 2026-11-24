@@ -1,4 +1,5 @@
 const std = @import("std");
+const assert = std.debug.assert;
 
 extern "c" fn getattrlistbulk(dirfd: c_int, alist: *const AttrList, buf: *anyopaque, size: usize, options: u64) c_int;
 extern "c" fn getattrlist(path: [*:0]const u8, alist: *const AttrList, buf: *anyopaque, size: usize, options: u32) c_int;
@@ -16,6 +17,11 @@ const AttrList = extern struct {
     fileattr: u32 = 0,
     forkattr: u32 = 0,
 };
+
+comptime {
+    assert(@sizeOf(AttrList) == 24);
+    assert(std.meta.hasUniqueRepresentation(AttrList));
+}
 
 const ATTR_CMN_NAME = 0x00000001;
 const ATTR_CMN_OBJTYPE = 0x00000008;
@@ -76,6 +82,8 @@ pub const Size = struct {
 
 const dir_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 const bulk_len = 64 * 1024;
+const max_batches_per_dir: u32 = 1 << 20;
+const max_walk_steps: u32 = std.math.maxInt(u32);
 
 pub const max_nodes = 1 << 16;
 const none = std.math.maxInt(u32);
@@ -101,11 +109,13 @@ pub const Tree = struct {
     }
 
     fn name(t: *const Tree, i: u32) []const u8 {
+        assert(i < t.nodes.len);
         const n = t.nodes[i];
         return t.names[n.name_at..][0..n.name_len];
     }
 
     fn end(t: *const Tree, i: u32) u32 {
+        assert(i < t.nodes.len);
         return i + t.nodes[i].span;
     }
 };
@@ -127,10 +137,12 @@ pub const Cache = struct {
     }
 
     pub fn get(c: *const Cache, p: []const u8) ?*const Tree {
+        assert(p.len > 0);
         return c.trees.getPtr(p);
     }
 
     pub fn put(c: *Cache, gpa: std.mem.Allocator, p: []const u8, tree: Tree) void {
+        assert(p.len > 0);
         var t = tree;
         if (c.nodes + t.nodes.len > max_nodes or c.trees.contains(p)) return t.deinit(gpa);
         const key = gpa.dupe(u8, p) catch return t.deinit(gpa);
@@ -139,6 +151,7 @@ pub const Cache = struct {
             return t.deinit(gpa);
         };
         c.nodes += t.nodes.len;
+        assert(c.nodes <= max_nodes);
     }
 };
 
@@ -233,14 +246,18 @@ pub const Walk = struct {
     }
 
     fn tree(w: *Walk, root: c_int, mtime: i64) void {
+        assert(root >= 0);
         if (w.buf.len == 0) w.buf = w.gpa.alignedAlloc(u8, .@"8", bulk_len) catch {
             _ = close(root);
             return;
         };
         const old: u32 = if (w.prev) |t| (if (t.nodes.len > 0) 0 else none) else none;
         w.rel.clearRetainingCapacity();
-        w.enter(.{ .mtime = mtime, .old = old, .name = "", .mark = 0 }, root);
-        while (w.descend()) |child| w.enter(child, -1);
+        w.enter(&.{ .mtime = mtime, .old = old, .name = "", .mark = 0 }, root);
+        for (0..max_walk_steps) |_| {
+            const child = w.descend() orelse break;
+            w.enter(&child, -1);
+        }
         for (w.frames.items) |f| if (f.fd >= 0) {
             _ = close(f.fd);
         };
@@ -249,11 +266,12 @@ pub const Walk = struct {
     }
 
     fn relPath(w: *Walk, base: usize) [*:0]const u8 {
+        assert(base <= w.rel.items.len);
         w.rel.items.ptr[w.rel.items.len] = 0;
         return @ptrCast(w.rel.items[base..].ptr);
     }
 
-    fn enter(w: *Walk, c: Child, root: c_int) void {
+    fn enter(w: *Walk, c: *const Child, root: c_int) void {
         const start = w.names.items.len;
         const reused = c.old != none and !w.prev.?.nodes[c.old].shared and w.prev.?.nodes[c.old].mtime == c.mtime;
         if (root < 0) w.size.newest = @max(w.size.newest, @divFloor(c.mtime, std.time.ns_per_s));
@@ -261,6 +279,7 @@ pub const Walk = struct {
         var anchor = root;
         var base = w.rel.items.len;
         if (root < 0) {
+            assert(w.frames.items.len > 0);
             const parent = &w.frames.items[w.frames.items.len - 1];
             if (reused and w.rel.items.len - parent.base <= max_rel) {
                 anchor = parent.anchor;
@@ -326,7 +345,8 @@ pub const Walk = struct {
     }
 
     fn descend(w: *Walk) ?Child {
-        while (w.frames.items.len > 0 and !w.cancel.load(.monotonic)) {
+        for (0..max_walk_steps) |_| {
+            if (w.frames.items.len == 0 or w.cancel.load(.monotonic)) break;
             const top = &w.frames.items[w.frames.items.len - 1];
             if (!top.more(w.prev)) {
                 if (top.node != none) w.nodes.items[top.node].span = @intCast(w.nodes.items.len - top.node);
@@ -378,7 +398,8 @@ pub const Walk = struct {
         if (first >= last) return none;
         var c = if (top.cursor < last) top.cursor else first;
         const begin = c;
-        while (true) {
+        for (0..last - first) |_| {
+            assert(c >= first and c < last);
             const after = t.end(c);
             if (std.mem.eql(u8, t.name(c), name)) {
                 top.cursor = after;
@@ -387,10 +408,13 @@ pub const Walk = struct {
             c = if (after < last) after else first;
             if (c == begin) return none;
         }
+        return none;
     }
 
     fn dir(w: *Walk, fd: c_int) void {
-        while (!w.cancel.load(.monotonic)) {
+        assert(fd >= 0);
+        for (0..max_batches_per_dir) |_| {
+            if (w.cancel.load(.monotonic)) break;
             const n = getattrlistbulk(fd, &bulk_list, w.buf.ptr, w.buf.len, FSOPT_PACK_INVAL_ATTRS);
             if (n <= 0) return;
             var off: usize = 0;
@@ -472,18 +496,24 @@ pub const Pool = struct {
     limit: u32 = max_nodes,
 
     pub fn run(pool: *Pool) void {
+        assert(pool.out.len == pool.paths.len);
+        if (pool.paths.len == 0) return;
+        const spawn_n = @min(workers - 1, pool.paths.len -| 1);
         var helpers: [workers - 1]?std.Thread = @splat(null);
-        for (&helpers) |*t| t.* = std.Thread.spawn(.{}, work, .{pool}) catch null;
+        for (helpers[0..spawn_n]) |*t| t.* = std.Thread.spawn(.{}, work, .{pool}) catch null;
         work(pool);
-        for (helpers) |t| if (t) |th| th.join();
+        for (helpers[0..spawn_n]) |t| if (t) |th| th.join();
     }
 
     fn work(pool: *Pool) void {
+        assert(pool.out.len == pool.paths.len);
         const cancel = pool.stop orelse &pool.cancel;
         var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         defer arena.deinit();
+
         var w: Walk = .{ .gpa = arena.allocator(), .cancel = cancel, .limit = if (pool.trees.len > 0) pool.limit else 0 };
-        while (!pool.cancel.load(.monotonic) and !cancel.load(.monotonic)) {
+        for (0..pool.paths.len + 1) |_| {
+            if (pool.cancel.load(.monotonic) or cancel.load(.monotonic)) break;
             const i = pool.next.fetchAdd(1, .monotonic);
             if (i >= pool.paths.len) return;
             w.reset();

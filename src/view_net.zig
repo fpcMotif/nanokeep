@@ -5,6 +5,8 @@ const metrics = @import("metrics.zig");
 const card = @import("view_card.zig");
 const view = @import("view.zig");
 const App = @import("app.zig").App;
+const assert = std.debug.assert;
+const max_interfaces: u32 = 256;
 
 extern "c" fn getifaddrs(out: *?*IfAddrs) c_int;
 extern "c" fn freeifaddrs(list: *IfAddrs) void;
@@ -22,14 +24,18 @@ const IfAddrs = extern struct {
 
 const SockAddr = extern struct { len: u8, family: u8, port: u16, addr: [4]u8 };
 
+comptime {
+    assert(@sizeOf(SockAddr) == 8);
+}
+
 const AF_INET = 2;
 const IFF_UP = 0x1;
 const IFF_LOOPBACK = 0x8;
 
-fn down(s: metrics.Sample) f32 {
+fn down(s: *const metrics.Sample) f32 {
     return s.net_in;
 }
-fn up(s: metrics.Sample) f32 {
+fn up(s: *const metrics.Sample) f32 {
     return s.net_out;
 }
 
@@ -90,9 +96,12 @@ pub fn page(c: *ui.Context, a: *App) void {
     var list: ?*IfAddrs = null;
     if (getifaddrs(&list) != 0) return;
     defer if (list) |l| freeifaddrs(l);
+
     var it = list;
     var shown: usize = 0;
-    while (it) |ifa| : (it = ifa.next) {
+    for (0..max_interfaces) |_| {
+        const ifa = it orelse break;
+        it = ifa.next;
         const addr = ifa.addr orelse continue;
         if (addr.family != AF_INET or ifa.flags & IFF_UP == 0 or ifa.flags & IFF_LOOPBACK != 0) continue;
         var ip: [64]u8 = undefined;

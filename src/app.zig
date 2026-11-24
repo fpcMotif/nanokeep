@@ -1,5 +1,6 @@
 const std = @import("std");
 const nanoui = @import("nanoui");
+const surface = @import("surface.zig");
 const procs = @import("procs.zig");
 const groups = @import("groups.zig");
 const cleaner = @import("cleaner.zig");
@@ -10,6 +11,7 @@ const metrics = @import("metrics.zig");
 const machine = @import("machine.zig");
 const iokit = @import("iokit.zig");
 const usage = @import("usage.zig");
+const assert = std.debug.assert;
 
 extern "c" fn time(t: ?*i64) i64;
 
@@ -21,6 +23,8 @@ const max_awake = 32;
 pub const quit_grace = 5.0;
 pub const quit_poll = 0.1;
 const max_leaving = 8;
+const max_reader_cycles: u32 = std.math.maxInt(u32);
+const max_cond_waits: u32 = std.math.maxInt(u32);
 
 pub const Leaving = struct {
     pid: i32,
@@ -84,10 +88,11 @@ pub const App = struct {
     range: Range = .h1,
     awake: [max_awake]iokit.Assertion = undefined,
     awake_count: usize = 0,
+    everyone_dirty: bool = false,
     show_serial: bool = false,
     live: bool = true,
     last: f64 = never_sampled,
-    show: usize = @intFromEnum(groups.Show.mine),
+    show: usize = @backingInt(groups.Show.mine),
     sort: groups.Sort = .memory,
     reversed: bool = false,
     query: nanoui.ui.TextBuffer = .{},
@@ -110,7 +115,7 @@ pub const App = struct {
     apps_key: u64 = 0,
     apps_version: u64 = 0,
     expanded_version: u64 = 0,
-    window: ?*nanoui.Window = null,
+    window: ?*surface.Window = null,
     clock: ?*const fn () f64 = null,
     send: *const fn (c_int, c_int) callconv(.c) c_int = procs.sendKill,
     trash_app: cleaner.TrashFn = nanoui.shell.trash,
@@ -124,7 +129,14 @@ pub const App = struct {
     access_fn: *const fn (*App) void = beginGuide,
 
     pub fn init(gpa: std.mem.Allocator, home: [:0]const u8, tmpdir: []const u8, app_dirs: []const []const u8) App {
-        return .{
+        var a: App = undefined;
+        a.initInPlace(gpa, home, tmpdir, app_dirs);
+        return a;
+    }
+
+    pub fn initInPlace(a: *App, gpa: std.mem.Allocator, home: [:0]const u8, tmpdir: []const u8, app_dirs: []const []const u8) void {
+        assert(home.len > 0);
+        a.* = .{
             .gpa = gpa,
             .sampler = .init(gpa, home),
             .cleaner = .init(gpa, home, tmpdir),
@@ -135,6 +147,7 @@ pub const App = struct {
             .usage = .{ .gpa = gpa, .home = home },
             .toaster = .{ .gpa = gpa },
         };
+        assert(a.leaving_count == 0);
     }
 
     pub fn listen(a: *App) void {
@@ -213,19 +226,24 @@ pub const App = struct {
     }
 
     pub fn tick(a: *App, t: f64) f32 {
+        assert(a.leaving_count <= max_leaving);
         a.settleQuits(t);
         const wanted = a.showsThreads();
         if (wanted and !a.sampler.count_threads) a.last = never_sampled;
         a.sampler.count_threads = wanted;
         if (a.live and t - a.last >= interval) a.sample(t);
-        a.refresh();
+        a.refreshForPage();
         const wait = @max(min_wait, interval - (t - a.last));
-        return @floatCast(if (a.leaving_count > 0) @min(wait, quit_poll) else wait);
+        const next_wait: f32 = @floatCast(if (a.leaving_count > 0) @min(wait, quit_poll) else wait);
+        assert(next_wait >= min_wait);
+        return next_wait;
     }
 
     fn settleQuits(a: *App, t: f64) void {
+        assert(a.leaving_count <= max_leaving);
         var i: usize = 0;
-        while (i < a.leaving_count) {
+        for (0..max_leaving) |_| {
+            if (i >= a.leaving_count) break;
             const l = &a.leaving[i];
             const since = l.since orelse t;
             l.since = since;
@@ -234,13 +252,15 @@ pub const App = struct {
                 i += 1;
                 continue;
             }
-            if (gone) a.last = never_sampled else a.stillRunning(l.*);
+            if (gone) a.last = never_sampled else a.stillRunning(l);
             a.leaving[i] = a.leaving[a.leaving_count - 1];
             a.leaving_count -= 1;
         }
+        assert(a.leaving_count <= max_leaving);
     }
 
-    fn stillRunning(a: *App, l: Leaving) void {
+    fn stillRunning(a: *App, l: *const Leaving) void {
+        assert(l.pid > 0);
         const name = std.mem.sliceTo(&l.name, 0);
         var msg: [160]u8 = undefined;
         if (l.force) {
@@ -262,13 +282,13 @@ pub const App = struct {
             return;
         };
         a.sampler.sample(t);
-        a.sampled(t);
+        a.sampled(&a.sampler.reading.sys, t);
     }
 
     fn readerThread(a: *App) ?*Reader {
         if (a.reader) |r| return r;
         const r = a.gpa.create(Reader) catch return null;
-        r.* = .{ .gpa = a.gpa, .app = a, .reading = .{ .gpa = a.gpa } };
+        r.* = .{ .gpa = a.gpa, .app = a, .reading = .{ .gpa = a.gpa, .home = a.sampler.home } };
         r.thread = std.Thread.spawn(.{}, Reader.work, .{r}) catch {
             a.gpa.destroy(r);
             return null;
@@ -277,15 +297,27 @@ pub const App = struct {
         return r;
     }
 
-    pub fn finishSample(a: *App, raws: []const procs.Raw, t: f64) void {
-        a.sampler.apply(raws, t);
-        a.sampled(t);
+    pub fn finishSample(a: *App, reading: *const procs.Reading, t: f64) void {
+        a.sampler.applyWith(reading.items.items, &reading.sys, t);
+        a.sampled(&reading.sys, t);
     }
 
-    fn sampled(a: *App, t: f64) void {
-        a.metrics.sample(t, a.sampler.system.power);
-        a.awake_count = iokit.assertions(&a.awake);
-        a.everyone.build(a.sampler.procs.items, .{ .show = .all, .sort = .memory, .uid = a.sampler.uid }, &no_expanded) catch {};
+    fn needsEveryone(a: *const App) bool {
+        return switch (a.page) {
+            .overview, .cpu, .memory, .disk, .energy => true,
+            else => false,
+        };
+    }
+
+    fn sampled(a: *App, sys: *const metrics.SysSnapshot, t: f64) void {
+        a.metrics.applySnapshot(sys, t, a.sampler.system.power);
+        const n = @min(sys.awake_count, a.awake.len);
+        @memcpy(a.awake[0..n], sys.awake[0..n]);
+        a.awake_count = n;
+        if (a.needsEveryone()) {
+            a.everyone.build(a.sampler.procs.items, .{ .show = .all, .sort = .memory, .uid = a.sampler.uid }, &no_expanded) catch {};
+            a.everyone_dirty = false;
+        } else a.everyone_dirty = true;
         a.noteUsage();
         a.last = t;
         if (a.sampler.samples == 1) a.last = t - interval + second_sample_after;
@@ -296,9 +328,18 @@ pub const App = struct {
         if (a.appsKey() != a.apps_key) a.orderApps();
     }
 
+    pub fn refreshForPage(a: *App) void {
+        if ((a.page == .processes or a.selected != null) and a.tableKey() != a.table_key) a.order();
+        if (a.page == .apps and a.appsKey() != a.apps_key) a.orderApps();
+        if (a.everyone_dirty and a.needsEveryone()) {
+            a.everyone.build(a.sampler.procs.items, .{ .show = .all, .sort = .memory, .uid = a.sampler.uid }, &no_expanded) catch {};
+            a.everyone_dirty = false;
+        }
+    }
+
     fn tableKey(a: *const App) u64 {
         var h: std.hash.Wyhash = .init(0);
-        h.update(std.mem.asBytes(&[_]u64{ a.sampler.samples, a.sampler.procs.items.len, a.show, @intFromEnum(a.sort), @intFromBool(a.reversed), a.expanded_version }));
+        h.update(std.mem.asBytes(&[_]u64{ a.sampler.samples, a.sampler.procs.items.len, a.show, @backingInt(a.sort), @intFromBool(a.reversed), a.expanded_version }));
         h.update(std.mem.trim(u8, a.query.text(), " "));
         return h.final();
     }
@@ -307,7 +348,7 @@ pub const App = struct {
         var h: std.hash.Wyhash = .init(0);
         const q = std.mem.trim(u8, a.app_query.text(), " ");
         const runs = if (q.len > 0) a.usage.runs else 0;
-        h.update(std.mem.asBytes(&[_]u64{ a.apps_version, @intFromEnum(a.app_sort), @intFromBool(a.app_reversed), runs }));
+        h.update(std.mem.asBytes(&[_]u64{ a.apps_version, @backingInt(a.app_sort), @intFromBool(a.app_reversed), runs }));
         h.update(q);
         return h.final();
     }
@@ -316,7 +357,7 @@ pub const App = struct {
         a.rebuilds += 1;
         a.table_key = a.tableKey();
         a.table.build(a.sampler.procs.items, .{
-            .show = @enumFromInt(a.show),
+            .show = @fromBackingInt(@intCast(a.show)),
             .sort = a.sort,
             .reversed = a.reversed,
             .query = std.mem.trim(u8, a.query.text(), " "),
@@ -384,7 +425,7 @@ pub const App = struct {
                     .name => std.ascii.orderIgnoreCase(p.name, q2.name),
                     .version => std.mem.order(u8, p.version, q2.version),
                     .size => std.math.order(q2.size.bytes, p.size.bytes),
-                    .kind => std.math.order(@intFromEnum(p.kind), @intFromEnum(q2.kind)),
+                    .kind => std.math.order(@backingInt(p.kind), @backingInt(q2.kind)),
                     .opened => std.math.order(q2.last_opened, p.last_opened),
                     .source => std.math.order(@intFromBool(q2.app_store), @intFromBool(p.app_store)),
                 };
@@ -491,6 +532,7 @@ pub const App = struct {
     fn accessGranted(ctx: *anyopaque) void {
         const a: *App = @ptrCast(@alignCast(ctx));
         a.toaster.push(.{ .status = .success, .title = "Full Disk Access is on", .message = "Looking through Installers and the Trash now." });
+        a.confirm_clean = false;
         a.cleaner.scan();
         if (a.window) |w| w.redraw();
     }
@@ -558,6 +600,7 @@ const Reader = struct {
             r.again_at = t;
             return;
         }
+        assert(!r.orphan);
         r.busy = true;
         _ = std.c.pthread_mutex_lock(&r.mutex);
         r.at = t;
@@ -568,26 +611,34 @@ const Reader = struct {
     }
 
     fn work(r: *Reader) void {
-        while (true) {
+        for (0..max_reader_cycles) |_| {
             _ = std.c.pthread_mutex_lock(&r.mutex);
-            while (!r.wanted and !r.stop) _ = std.c.pthread_cond_wait(&r.cond, &r.mutex);
+            for (0..max_cond_waits) |_| {
+                if (r.wanted or r.stop) break;
+                _ = std.c.pthread_cond_wait(&r.cond, &r.mutex);
+            }
             const stop = r.stop;
+            const wanted = r.wanted;
             const count_threads = r.count_threads;
             r.wanted = false;
-            if (!stop) r.posted = true;
+            if (!stop and wanted) r.posted = true;
             _ = std.c.pthread_mutex_unlock(&r.mutex);
             if (stop) return;
+            if (!wanted) continue;
             r.reading.read(count_threads);
             nanoui.objc.dispatchMain(r, arrived);
         }
+        assert(r.stop);
     }
 
     fn arrived(ctx: ?*anyopaque) callconv(.c) void {
+        assert(ctx != null);
         const r: *Reader = @ptrCast(@alignCast(ctx));
         if (r.orphan) return r.free();
+        assert(r.busy);
         r.posted = false;
         r.busy = false;
-        r.app.finishSample(r.reading.items.items, r.at);
+        r.app.finishSample(&r.reading, r.at);
         if (r.again_at) |t| {
             r.again_at = null;
             r.request(t, r.app.sampler.count_threads);

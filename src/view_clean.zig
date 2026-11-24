@@ -8,6 +8,7 @@ const table = @import("view_table.zig");
 const view = @import("view.zig");
 const card = @import("view_card.zig");
 const App = @import("app.zig").App;
+const assert = std.debug.assert;
 
 const child_rows = 8;
 const map_rows = 13;
@@ -25,12 +26,12 @@ const hero_pad = 22;
 const hues = [_]theme.Hue{ .violet, .sand, .lime, .yellow };
 
 fn ink(c: *ui.Context, kind: cleaner.Kind) ui.Color {
-    return theme.hue(c, hues[@intFromEnum(kind) % hues.len]);
+    return theme.hue(c, hues[@backingInt(kind) % hues.len]);
 }
 
 fn tone(c: *ui.Context, kind: cleaner.Kind) ui.Color {
     const full = ink(c, kind);
-    return if (@intFromEnum(kind) < hues.len) full else theme.of(c).win.mix(full, 0.5);
+    return if (@backingInt(kind) < hues.len) full else theme.of(c).win.mix(full, 0.5);
 }
 
 pub fn iconOf(kind: cleaner.Kind) []const u8 {
@@ -151,6 +152,8 @@ fn hero(c: *ui.Context, a: *App) void {
 const Slice = struct { color: ui.Color, bytes: u64 };
 
 pub fn allocate(dots: []usize, bytes: []const u64, all: u64, cells: usize) void {
+    assert(dots.len == bytes.len);
+    assert(bytes.len > 0);
     var given: usize = 0;
     const last = bytes.len - 1;
     for (bytes[0..last], 0..) |n, i| {
@@ -185,7 +188,7 @@ fn diskMap(c: *ui.Context, a: *App) void {
     }
     if (scanning) if (cl.step()) |spec| {
         const live = cl.found() -| found;
-        const k = @intFromEnum(spec.kind);
+        const k = @backingInt(spec.kind);
         slices[k].bytes += live;
         found += live;
     };
@@ -195,8 +198,10 @@ fn diskMap(c: *ui.Context, a: *App) void {
     for (slices, 0..) |s, i| bytes[i] = s.bytes;
 
     ui.key(c, "disk-map");
-    const grid = ui.div(c).row().wFull().justifyBetween();
-    const width = if (grid.interaction().rect) |r| r.w else 900;
+    const grid = ui.div(c).row().wFull();
+    const rect = grid.interaction().rect;
+    if (rect == null) c.frameIn(0);
+    const width = if (rect) |r| r.w else 200;
     const cols: usize = @min(max_cols, @as(usize, @intFromFloat(@max(16, @floor((width + map_gap) / (map_dot + map_gap))))));
     const cells = cols * map_rows;
     var dots: [n + 2]usize = undefined;
@@ -204,19 +209,29 @@ fn diskMap(c: *ui.Context, a: *App) void {
     var found_dots: usize = 0;
     for (dots[0..n]) |d| found_dots += d;
 
+    const step_color: ui.Color = if (cl.step()) |spec| tone(c, spec.kind) else th.accent;
+    drawDiskMapGrid(c, width, &slices, &dots, cols, found_dots, scanning, step_color);
+    grid.end();
+    if (scanning) c.frameIn(1.0 / 14.0);
+    diskMapLegend(c, cl, sy.disk_free);
+}
+
+fn drawDiskMapGrid(c: *ui.Context, width: f32, slices: []const Slice, dots: []const usize, cols: usize, found_dots: usize, scanning: bool, step_color: ui.Color) void {
+    assert(slices.len == dots.len);
+    assert(cols > 0);
+    const grid_h: f32 = @as(f32, map_rows) * map_dot + @as(f32, map_rows - 1) * map_gap;
+    const buf = c.alloc().alloc(u8, cols * map_rows * 4) catch return;
+    const n = cleaner.specs.len;
     const beat = @floor(c.time * 7);
     const phase: f32 = @floatCast(c.time * 7 - beat);
-    const step_color: ui.Color = if (cl.step()) |spec| tone(c, spec.kind) else th.accent;
     const sparkle_span = found_dots + dots[n];
     var slice: usize = 0;
     var left: usize = dots[0];
     var cell: usize = 0;
     for (0..cols) |col| {
-        ui.key(c, c.print("mc{d}", .{col}));
-        const column = ui.div(c).column().gap(map_gap);
-        defer column.end();
-        for (0..map_rows) |_| {
-            while (left == 0 and slice + 1 < slices.len) {
+        for (0..map_rows) |row| {
+            for (0..slices.len) |_| {
+                if (left > 0 or slice + 1 >= slices.len) break;
                 slice += 1;
                 left = dots[slice];
             }
@@ -229,12 +244,14 @@ fn diskMap(c: *ui.Context, a: *App) void {
                     if (pick == cell) color = step_color.alpha(0.25 + 0.75 * (1 - phase));
                 };
             }
-            card.dot(c, map_dot, color);
+            buf[(row * cols + col) * 4 ..][0..4].* = card.premulColor(color);
             cell += 1;
         }
     }
-    grid.end();
-    if (scanning) c.frameIn(1.0 / 14.0);
+    card.dotMatrix(c, cols, map_rows, width, grid_h, map_dot, map_gap, buf);
+}
+
+fn diskMapLegend(c: *ui.Context, cl: *const cleaner.Cleaner, disk_free: u64) void {
     const legend = ui.div(c).row().wFull().gap(16).clip();
     defer legend.end();
     for (&cl.cats) |*cat| {
@@ -242,7 +259,7 @@ fn diskMap(c: *ui.Context, a: *App) void {
         legendItem(c, tone(c, cat.spec.kind), cat.spec.title, if (cat.measured or cat.bytes() > 0) cat.bytes() else null);
     }
     legendItem(c, theme.of(c).label_3, "Other files", null);
-    legendItem(c, theme.of(c).fill_2, c.print("Free {s}", .{view.size(c, sy.disk_free)}), null);
+    legendItem(c, theme.of(c).fill_2, c.print("Free {s}", .{view.size(c, disk_free)}), null);
 }
 
 fn legendItem(c: *ui.Context, color: ui.Color, title: []const u8, n: ?u64) void {

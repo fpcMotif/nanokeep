@@ -8,6 +8,7 @@ const theme = @import("theme.zig");
 const view = @import("view.zig");
 const app_mod = @import("app.zig");
 const App = app_mod.App;
+const assert = std.debug.assert;
 
 const Col = struct { title: []const u8, sort: app_mod.AppSort, w: ?f32, right: bool };
 
@@ -67,6 +68,8 @@ pub fn page(c: *ui.Context, a: *App) void {
 }
 
 fn row(c: *ui.Context, a: *App, index: u32, i: usize, now: i64) void {
+    assert(index < a.inventory.apps.items.len);
+    assert(i < a.app_rows.items.len);
     const th = c.theme;
     const info = &a.inventory.apps.items[index];
     ui.key(c, info.path);

@@ -1,6 +1,10 @@
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
+
+test {
+    _ = @import("surface.zig");
+}
 const walk = @import("walk.zig");
 const cleaner = @import("cleaner.zig");
 const procs = @import("procs.zig");
@@ -106,14 +110,13 @@ fn shellNumber(comptime fmt: []const u8, args: anytype) !u64 {
 }
 
 fn plutilString(buf: []u8, file: []const u8, key: []const u8) !?[]const u8 {
-    var cmd: [1400]u8 = undefined;
-    const s = try std.fmt.bufPrintSentinel(&cmd, "/usr/bin/plutil -extract {s} raw -expect string -o - '{s}' 2>/dev/null; echo \" $?\"", .{ key, file }, 0);
-    const f = popen(s, "r") orelse return error.Popen;
-    const n = fread(buf.ptr, 1, buf.len, f);
-    _ = pclose(f);
-    const out = buf[0..n];
-    if (!std.mem.endsWith(u8, out, " 0\n")) return null;
-    return std.mem.trimEnd(u8, out[0 .. n - 3], "\n");
+    const out = try run.capture(gpa, &.{ "/usr/bin/plutil", "-extract", key, "raw", "-expect", "string", "-o", "-", file });
+    defer out.deinit(gpa);
+    if (out.code != 0) return null;
+    const trimmed = std.mem.trimEnd(u8, out.out, "\n");
+    const len = @min(trimmed.len, buf.len);
+    @memcpy(buf[0..len], trimmed[0..len]);
+    return buf[0..len];
 }
 
 fn duBytes(path: []const u8) !u64 {
@@ -521,7 +524,7 @@ test "cleaning trashes only selected categories, and stale temporary files only"
     cl.sync = true;
     cl.scan();
     try std.testing.expect(cl.scanned);
-    const caches = &cl.cats[@intFromEnum(cleaner.Kind.caches)];
+    const caches = &cl.cats[@backingInt(cleaner.Kind.caches)];
     try std.testing.expectEqual(@as(usize, 1), caches.items().len);
     try std.testing.expect(std.mem.endsWith(u8, caches.items()[0].path, "com.vendor.app"));
     var cb: [160]u8 = undefined;
@@ -530,14 +533,14 @@ test "cleaning trashes only selected categories, and stale temporary files only"
     const stale_bytes = try duBytes(try t.sub(&sb, "tmp/stale.log"));
     try std.testing.expectEqual(cache_bytes, caches.bytes());
     try std.testing.expectEqual(@as(u64, 1), caches.files());
-    const temp = &cl.cats[@intFromEnum(cleaner.Kind.temporary)];
+    const temp = &cl.cats[@backingInt(cleaner.Kind.temporary)];
     try std.testing.expectEqual(@as(usize, 1), temp.items().len);
     try std.testing.expect(std.mem.endsWith(u8, temp.items()[0].path, "tmp/stale.log"));
-    const installers = &cl.cats[@intFromEnum(cleaner.Kind.installers)];
+    const installers = &cl.cats[@backingInt(cleaner.Kind.installers)];
     try std.testing.expectEqual(@as(usize, 1), installers.items().len);
     try std.testing.expect(!installers.selected);
-    try std.testing.expect(!cl.cats[@intFromEnum(cleaner.Kind.trash)].selected);
-    try std.testing.expect(!cl.cats[@intFromEnum(cleaner.Kind.developer)].selected);
+    try std.testing.expect(!cl.cats[@backingInt(cleaner.Kind.trash)].selected);
+    try std.testing.expect(!cl.cats[@backingInt(cleaner.Kind.developer)].selected);
     try std.testing.expect(!cl.selectedForever());
     cl.clean();
     try std.testing.expectEqual(@as(usize, 2), trashed.items.len);
@@ -564,7 +567,7 @@ test "emptying the Trash counts each item, and one that can't be deleted doesn't
     cl.trash_fn = recordTrash;
     cl.sync = true;
     cl.scan();
-    const trash = &cl.cats[@intFromEnum(cleaner.Kind.trash)];
+    const trash = &cl.cats[@backingInt(cleaner.Kind.trash)];
     try std.testing.expectEqual(@as(usize, 3), trash.items().len);
     var gb: [160]u8 = undefined;
     var wb: [160]u8 = undefined;
@@ -589,7 +592,7 @@ test "emptying a Trash with more items than one batch deletes all of them" {
     cl.trash_fn = recordTrash;
     cl.sync = true;
     cl.scan();
-    try std.testing.expectEqual(@as(usize, 250), cl.cats[@intFromEnum(cleaner.Kind.trash)].items().len);
+    try std.testing.expectEqual(@as(usize, 250), cl.cats[@backingInt(cleaner.Kind.trash)].items().len);
     for (&cl.cats) |*c| c.selected = c.spec.kind == .trash;
     cl.clean();
     try std.testing.expectEqual(@as(u32, 0), cl.last.?.failed);
@@ -605,7 +608,7 @@ test "a repeat scan lists no unchanged folder, and a change shows in the next sc
     var cl: cleaner.Cleaner = .init(gpa, try t.sub(&hb, "home"), try t.sub(&tb, "tmp/"));
     defer cl.deinit();
     cl.sync = true;
-    const caches = &cl.cats[@intFromEnum(cleaner.Kind.caches)];
+    const caches = &cl.cats[@backingInt(cleaner.Kind.caches)];
     cl.scan();
     const first = caches.bytes();
     try std.testing.expect(cl.listed > 0);
@@ -629,7 +632,7 @@ test "a file rewritten in place inside an old temporary folder keeps that folder
     var cl: cleaner.Cleaner = .init(gpa, try t.sub(&hb, "home"), try t.sub(&tb, "tmp/"));
     defer cl.deinit();
     cl.sync = true;
-    const temp = &cl.cats[@intFromEnum(cleaner.Kind.temporary)];
+    const temp = &cl.cats[@backingInt(cleaner.Kind.temporary)];
     cl.scan();
     try std.testing.expectEqual(@as(usize, 1), temp.items().len);
     try std.testing.expect(std.mem.endsWith(u8, temp.items()[0].path, "tmp/old"));
@@ -648,7 +651,7 @@ test "cleaning the developer category removes clean worktrees with git" {
     cl.trash_fn = recordTrash;
     cl.sync = true;
     cl.scan();
-    const dev = &cl.cats[@intFromEnum(cleaner.Kind.developer)];
+    const dev = &cl.cats[@backingInt(cleaner.Kind.developer)];
     try std.testing.expectEqual(@as(usize, 1), dev.items().len);
     try std.testing.expect(dev.items()[0].repo != null);
     var sb: [160]u8 = undefined;
@@ -673,7 +676,7 @@ test "a temporary file changed after the scan is left alone, and one that vanish
     cl.trash_fn = recordTrash;
     cl.sync = true;
     cl.scan();
-    try std.testing.expectEqual(@as(usize, 3), cl.cats[@intFromEnum(cleaner.Kind.temporary)].items().len);
+    try std.testing.expectEqual(@as(usize, 3), cl.cats[@backingInt(cleaner.Kind.temporary)].items().len);
     try t.sh("touch tmp/busy.log && rm tmp/gone.log", .{});
     cl.clean();
     try std.testing.expectEqual(@as(usize, 1), trashed.items.len);
@@ -692,7 +695,7 @@ test "a worktree that gained unreferenced commits after the scan is kept" {
     cl.trash_fn = recordTrash;
     cl.sync = true;
     cl.scan();
-    try std.testing.expectEqual(@as(usize, 1), cl.cats[@intFromEnum(cleaner.Kind.developer)].items().len);
+    try std.testing.expectEqual(@as(usize, 1), cl.cats[@backingInt(cleaner.Kind.developer)].items().len);
     try t.sh("git -C devv/spare checkout -q --detach && git -C devv/spare -c user.email=t@t -c user.name=t commit -q --allow-empty -m lost", .{});
     for (&cl.cats) |*c| c.selected = c.spec.kind == .developer;
     cl.clean();
@@ -726,7 +729,7 @@ test "quitting refuses itself and other users' processes" {
     if (s.uid != root) try std.testing.expectError(error.NotYours, s.quit(launchd, .force, record));
     try s.quit(mine, .force, record);
     try s.quit(mine, .quit, record);
-    try std.testing.expectEqualSlices([2]c_int, &.{ .{ mine, @intFromEnum(std.c.SIG.KILL) }, .{ mine, @intFromEnum(std.c.SIG.TERM) } }, sent.items);
+    try std.testing.expectEqualSlices([2]c_int, &.{ .{ mine, @backingInt(std.c.SIG.KILL) }, .{ mine, @backingInt(std.c.SIG.TERM) } }, sent.items);
     try std.testing.expectError(error.Failed, s.quit(mine, .quit, refuse));
 }
 
@@ -816,7 +819,7 @@ test "quit signals a process that is not an app, and force quit never asks" {
     a.terminate_app = notAnApp;
     a.quitSelected();
     try std.testing.expectEqual(@as(usize, 2), sent.items.len);
-    try std.testing.expectEqual(@as(c_int, @intFromEnum(std.c.SIG.TERM)), sent.items[0][1]);
+    try std.testing.expectEqual(@as(c_int, @backingInt(std.c.SIG.TERM)), sent.items[0][1]);
     sent.clearRetainingCapacity();
     a.selected = .{ .group = a.table.groups.items[0].key };
     a.terminate_app = askChromeMain;
@@ -825,7 +828,7 @@ test "quit signals a process that is not an app, and force quit never asks" {
     a.quitSelected();
     try std.testing.expectEqual(@as(usize, 0), asked.items.len);
     try std.testing.expectEqual(@as(usize, 2), sent.items.len);
-    try std.testing.expectEqual(@as(c_int, @intFromEnum(std.c.SIG.KILL)), sent.items[0][1]);
+    try std.testing.expectEqual(@as(c_int, @backingInt(std.c.SIG.KILL)), sent.items[0][1]);
 }
 
 test "a group's root process comes first when its processes are signalled" {
@@ -1373,7 +1376,7 @@ test "the window shows every page, asks before cleaning and before uninstalling"
     try std.testing.expect(tester.hasText("Temporary Files"));
     try std.testing.expect(tester.hasText("Modified"));
     try std.testing.expect(tester.hasText("Other files"));
-    a.expanded[@intFromEnum(cleaner.Kind.caches)] = true;
+    a.expanded[@backingInt(cleaner.Kind.caches)] = true;
     tester.settle(1);
     try std.testing.expect(tester.hasText("com.vendor.big"));
     try shot(&tester, "NANOKEEP_SHOT");
@@ -1437,7 +1440,7 @@ fn cleanLabel(buf: []u8, a: *App) ![]const u8 {
 test "history finds the sample at or before a time, and charts columns across a range" {
     var h: metrics.History = .{};
     try std.testing.expectEqual(@as(?metrics.Sample, null), h.at(5, 1));
-    for (0..5) |i| h.push(.{ .t = @floatFromInt(i * 2), .gpu = @floatFromInt(i * 10) });
+    for (0..5) |i| h.push(&.{ .t = @floatFromInt(i * 2), .gpu = @floatFromInt(i * 10) });
     try std.testing.expectEqual(@as(f32, 20), h.at(5, 1).?.gpu);
     try std.testing.expectEqual(@as(f32, 40), h.at(100, 1).?.gpu);
     try std.testing.expectEqual(@as(f32, 0), h.at(-0.5, 1).?.gpu);
@@ -1448,7 +1451,7 @@ test "history finds the sample at or before a time, and charts columns across a 
     try std.testing.expectEqual(@as(?metrics.Sample, null), h.column(8, 60, 4, 0, 1));
     try std.testing.expectEqual(@as(f32, 40), h.peak(3, "gpu"));
     try std.testing.expectEqual(@as(f32, 30), h.average(3, "gpu"));
-    for (0..metrics.history_len) |i| h.push(.{ .t = @floatFromInt(100 + i) });
+    for (0..metrics.history_len) |i| h.push(&.{ .t = @floatFromInt(100 + i) });
     try std.testing.expectEqual(@as(usize, metrics.history_len), h.len);
     try std.testing.expectEqual(@as(f64, 100), h.get(0).t);
 }
@@ -1760,10 +1763,10 @@ test "a scan fills in one category at a time, and Cancel stops it" {
     try std.testing.expect(cl.scanned);
     try std.testing.expect(changes >= cleaner.specs.len);
     for (&cl.cats) |*cat| try std.testing.expect(cat.measured);
-    const agents = &cl.cats[@intFromEnum(cleaner.Kind.agents)];
+    const agents = &cl.cats[@backingInt(cleaner.Kind.agents)];
     try std.testing.expectEqual(@as(usize, 1), agents.items().len);
     try std.testing.expect(std.mem.endsWith(u8, agents.items()[0].path, "old.jsonl"));
-    try std.testing.expect(cl.cats[@intFromEnum(cleaner.Kind.caches)].bytes() >= 10 * 4096);
+    try std.testing.expect(cl.cats[@backingInt(cleaner.Kind.caches)].bytes() >= 10 * 4096);
     try std.testing.expectEqual(cl.total(), cl.found());
     cl.scan();
     try std.testing.expect(!cl.scanned);
@@ -1800,7 +1803,7 @@ test "a scan asked for while one runs starts again when it ends, so what changed
     pump(&cl);
     try std.testing.expect(again.asked);
     try std.testing.expect(cl.scanned and !cl.cancelled);
-    const caches = cl.cats[@intFromEnum(cleaner.Kind.caches)].items();
+    const caches = cl.cats[@backingInt(cleaner.Kind.caches)].items();
     try std.testing.expectEqual(@as(usize, 2), caches.len);
     var late = false;
     for (caches) |it| late = late or std.mem.endsWith(u8, it.path, "com.vendor.late");
@@ -1844,7 +1847,7 @@ test "a sample looks up names only for processes that are new since the last one
     try std.testing.expectEqual(@as(c_int, 0), posix_spawn(&sleeper_pid, "/bin/sleep", null, null, &argv, &envp));
     var reaped = false;
     defer if (!reaped) {
-        _ = kill(sleeper_pid, @intFromEnum(std.c.SIG.KILL));
+        _ = kill(sleeper_pid, @backingInt(std.c.SIG.KILL));
         var status: c_int = 0;
         _ = waitpid(sleeper_pid, &status, 0);
     };
@@ -1857,7 +1860,7 @@ test "a sample looks up names only for processes that are new since the last one
     const sleeper = s.find(sleeper_pid) orelse return error.NoSleeper;
     try std.testing.expectEqualStrings("sleep", sleeper.name);
     try std.testing.expect(sleeper.known);
-    try std.testing.expectEqual(@as(c_int, 0), kill(sleeper_pid, @intFromEnum(std.c.SIG.KILL)));
+    try std.testing.expectEqual(@as(c_int, 0), kill(sleeper_pid, @backingInt(std.c.SIG.KILL)));
     var status: c_int = 0;
     try std.testing.expectEqual(sleeper_pid, waitpid(sleeper_pid, &status, 0));
     reaped = true;
@@ -2020,7 +2023,7 @@ test "a cleanup row opens when its text is clicked" {
     try std.testing.expect(!tester.containsText("1 items"));
     try tester.clickText("Apps make them again as they need them");
     tester.settle(1);
-    try std.testing.expect(a.expanded[@intFromEnum(cleaner.Kind.caches)]);
+    try std.testing.expect(a.expanded[@backingInt(cleaner.Kind.caches)]);
     try std.testing.expect(tester.hasText("com.vendor.big"));
     try shotTo(&tester, "cleanup-open");
 }
@@ -2174,7 +2177,7 @@ test "hovering rebuilds no table, and each change to what a table shows rebuilds
     try std.testing.expect(a.table.rows.items.len > 0);
 
     const mine = a.table.rows.items.len;
-    a.show = @intFromEnum(groups.Show.all);
+    a.show = @backingInt(groups.Show.all);
     tester.frame();
     const everyone = a.table.rows.items.len;
     try std.testing.expect(everyone > mine);
@@ -2318,4 +2321,131 @@ test "a memory tile shows its app's name only when the name fits the tile" {
     try std.testing.expect(tester.hasText("Memory by App"));
     try std.testing.expect(tester.hasText("Big"));
     try std.testing.expect(!tester.hasText(long_name));
+}
+
+const other_pid = 9001;
+const editor_pid = 9002;
+
+fn addProc(a: *App, pid: i32, name: []const u8, bundle: []const u8) !void {
+    try a.sampler.procs.append(gpa, .{ .pid = pid, .uid = a.sampler.uid, .name = name, .bundle = bundle, .memory = 100, .known = true });
+}
+
+fn newSample(a: *App) void {
+    a.sampler.procs.clearRetainingCapacity();
+    a.sampler.samples += 1;
+}
+
+fn pickChrome(a: *App, tester: *ui.Tester) !void {
+    a.live = false;
+    a.send = record;
+    a.alive = fakeAlive;
+    a.terminate_app = notAnApp;
+    a.inventory.loaded = true;
+    try addProc(a, other_pid, "other", "");
+    try addProc(a, editor_pid, "editor", "");
+    try addProc(a, chrome_main, "Google Chrome", chrome);
+    a.page = .processes;
+    try tester.init(gpa, .init(a, view), .{});
+    tester.resize(wide_w, wide_h);
+    tester.settle(1);
+    try tester.clickText("Google Chrome");
+    tester.settle(1);
+    try std.testing.expect(a.selected != null);
+    try std.testing.expect(a.selected.?.pid == null);
+}
+
+test "Quit signals the picked app when a new sample lands while another page shows" {
+    defer sent.clearAndFree(gpa);
+    var a: App = .init(gpa, "/nonexistent-home", "", &.{});
+    defer a.deinit();
+    var tester: ui.Tester = undefined;
+    try pickChrome(&a, &tester);
+    defer tester.deinit();
+    try tester.clickText("Quit");
+    tester.settle(1);
+    try std.testing.expect(a.confirm_quit);
+    _ = tester.shortcut(.{ .key = '4', .cmd = true });
+    try std.testing.expect(a.page == .memory);
+    try std.testing.expect(a.confirm_quit);
+    newSample(&a);
+    try addProc(&a, other_pid, "other", "");
+    try addProc(&a, chrome_main, "Google Chrome", chrome);
+    try addProc(&a, editor_pid, "editor", "");
+    tester.settle(1);
+    try tester.clickText("Quit");
+    tester.settle(1);
+    try std.testing.expect(!a.confirm_quit);
+    try std.testing.expectEqual(@as(usize, 1), sent.items.len);
+    try std.testing.expectEqual(@as(c_int, chrome_main), sent.items[0][0]);
+}
+
+test "a picked app keeps its processes when the sample shrinks while another page shows" {
+    defer sent.clearAndFree(gpa);
+    var a: App = .init(gpa, "/nonexistent-home", "", &.{});
+    defer a.deinit();
+    var tester: ui.Tester = undefined;
+    try pickChrome(&a, &tester);
+    defer tester.deinit();
+    _ = tester.shortcut(.{ .key = '4', .cmd = true });
+    try std.testing.expect(a.page == .memory);
+    newSample(&a);
+    try addProc(&a, chrome_main, "Google Chrome", chrome);
+    tester.settle(1);
+    var pids: std.ArrayList(i32) = .empty;
+    defer pids.deinit(gpa);
+    a.quitTargets(&pids);
+    try std.testing.expectEqualSlices(i32, &.{chrome_main}, pids.items);
+}
+
+test "the Processes page draws the current sample when Command-2 opens it" {
+    var a: App = .init(gpa, "/nonexistent-home", "", &.{});
+    defer a.deinit();
+    a.live = false;
+    a.inventory.loaded = true;
+    try addProc(&a, other_pid, "other", "");
+    try addProc(&a, chrome_helper, "Google Chrome Helper", chrome);
+    try addProc(&a, chrome_main, "Google Chrome", chrome);
+    a.page = .processes;
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&a, view), .{});
+    defer tester.deinit();
+    tester.resize(wide_w, wide_h);
+    tester.settle(1);
+    for (a.table.groups.items) |g| if (g.count > 1) a.toggleGroup(g.key);
+    tester.settle(1);
+    try std.testing.expect(tester.hasText("Google Chrome Helper"));
+    _ = tester.shortcut(.{ .key = '4', .cmd = true });
+    try std.testing.expect(a.page == .memory);
+    newSample(&a);
+    try addProc(&a, editor_pid, "editor", "");
+    _ = tester.shortcut(.{ .key = '2', .cmd = true });
+    try std.testing.expect(a.page == .processes);
+    try std.testing.expect(tester.hasText("editor"));
+    try std.testing.expect(!tester.hasText("Google Chrome Helper"));
+}
+
+test "a Full Disk Access grant closes the clean dialog before it scans" {
+    const t = try Tmp.make();
+    defer t.remove();
+    try t.sh("mkdir -p Library/Caches/com.vendor.big 'Library/Application Support/com.apple.TCC' && dd if=/dev/urandom of=Library/Caches/com.vendor.big/blob bs=4096 count=8 2>/dev/null && printf x > 'Library/Application Support/com.apple.TCC/TCC.db'", .{});
+    var a: App = .init(gpa, t.path(), "", &.{});
+    defer a.deinit();
+    a.cleaner.sync = true;
+    a.inventory.loaded = true;
+    a.cleaner.scan();
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&a, view), .{});
+    defer tester.deinit();
+    tester.resize(compact_w, compact_h);
+    tester.frame();
+    try tester.clickText("Cleanup");
+    tester.settle(1);
+    var label: [48]u8 = undefined;
+    try tester.clickText(try cleanLabel(&label, &a));
+    tester.settle(1);
+    try std.testing.expect(a.confirm_clean);
+    const started = a.cleaner.started;
+    a.requestAccess();
+    try std.testing.expect(!a.confirm_clean);
+    try std.testing.expect(a.cleaner.started != started);
 }

@@ -2,6 +2,7 @@ const std = @import("std");
 const procs = @import("procs.zig");
 const apps = @import("apps.zig");
 const plist = @import("plist.zig");
+const assert = std.debug.assert;
 
 extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
 extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
@@ -16,6 +17,7 @@ const O_TRUNC = 0x400;
 const F_OK = 0;
 const dir = "Library/Application Support/nanokeep";
 pub const save_every = 300;
+const max_write_steps: u32 = 1 << 20;
 
 const per_pick = 4;
 const max_picks = 8;
@@ -99,13 +101,17 @@ pub const Ledger = struct {
     }
 
     pub fn load(l: *Ledger) void {
+        assert(l.home.len > 0);
         const path = std.fmt.allocPrintSentinel(l.gpa, "{s}/" ++ dir ++ "/usage.tsv", .{l.home}, 0) catch return;
         defer l.gpa.free(path);
+
         const data = plist.readFile(l.gpa, path) catch return;
         defer l.gpa.free(data);
+
         var lines = std.mem.splitScalar(u8, data, '\n');
         var gone = false;
-        while (lines.next()) |line| {
+        for (0..data.len + 1) |_| {
+            const line = lines.next() orelse break;
             const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
             const at = std.fmt.parseInt(i64, line[0..tab], 10) catch continue;
             var bundle = line[tab + 1 ..];
@@ -128,19 +134,24 @@ pub const Ledger = struct {
     fn exists(gpa: std.mem.Allocator, bundle: []const u8) bool {
         const z = gpa.dupeSentinel(u8, bundle, 0) catch return true;
         defer gpa.free(z);
+
         return bundle.len > 0 and access(z, F_OK) == 0;
     }
 
     pub fn save(l: *Ledger) !void {
+        assert(l.home.len > 0);
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(l.gpa);
+
         var it = l.seen.iterator();
         while (it.next()) |e| try text.print(l.gpa, "{d}\t{s}\t{d}\n", .{ e.value_ptr.at, e.key_ptr.*, e.value_ptr.picks });
         var parts = std.mem.splitScalar(u8, dir, '/');
         var sub: std.ArrayList(u8) = .empty;
         defer sub.deinit(l.gpa);
+
         try sub.appendSlice(l.gpa, l.home);
-        while (parts.next()) |part| {
+        for (0..dir.len + 1) |_| {
+            const part = parts.next() orelse break;
             try sub.print(l.gpa, "/{s}", .{part});
             try sub.append(l.gpa, 0);
             _ = mkdir(@ptrCast(sub.items.ptr), 0o755);
@@ -148,12 +159,15 @@ pub const Ledger = struct {
         }
         const tmp = try std.fmt.allocPrintSentinel(l.gpa, "{s}/usage.tsv.tmp", .{sub.items}, 0);
         defer l.gpa.free(tmp);
+
         const final = try std.fmt.allocPrintSentinel(l.gpa, "{s}/usage.tsv", .{sub.items}, 0);
         defer l.gpa.free(final);
+
         const fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, @as(c_uint, 0o644));
         if (fd < 0) return error.SaveFailed;
         var done: usize = 0;
-        while (done < text.items.len) {
+        for (0..max_write_steps) |_| {
+            if (done >= text.items.len) break;
             const n = write(fd, text.items[done..].ptr, text.items.len - done);
             if (n <= 0) {
                 _ = close(fd);
@@ -161,6 +175,7 @@ pub const Ledger = struct {
             }
             done += @intCast(n);
         }
+        assert(done == text.items.len);
         if (close(fd) != 0 or rename(tmp, final) != 0) return error.SaveFailed;
         l.dirty = false;
     }

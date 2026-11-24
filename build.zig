@@ -26,7 +26,7 @@ const info_plist =
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize }).module("nanoui");
+    const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize, .portable = true }).module("nanoui");
     const imports: []const std.Build.Module.Import = &.{.{ .name = "nanoui", .module = nanoui }};
 
     const exe = b.addExecutable(.{ .name = "nanokeep", .root_module = b.createModule(.{
@@ -38,6 +38,8 @@ pub fn build(b: *std.Build) void {
     }) });
     exe.root_module.linkFramework("CoreGraphics", .{});
     exe.root_module.linkFramework("IOKit", .{});
+    exe.root_module.linkFramework("IOSurface", .{});
+    exe.root_module.linkFramework("QuartzCore", .{});
     b.installArtifact(exe);
 
     const plist = b.addWriteFiles().add("Info.plist", info_plist);
@@ -50,7 +52,7 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Run nanokeep").dependOn(&run.step);
 
-    const bench_nanoui = b.dependency("nanoui", .{ .target = target, .optimize = .ReleaseFast }).module("nanoui");
+    const bench_nanoui = b.dependency("nanoui", .{ .target = target, .optimize = .ReleaseFast, .portable = true }).module("nanoui");
     const bench = b.addExecutable(.{ .name = "nanokeep-bench", .root_module = b.createModule(.{
         .root_source_file = b.path("src/bench.zig"),
         .target = target,
@@ -60,6 +62,8 @@ pub fn build(b: *std.Build) void {
     }) });
     bench.root_module.linkFramework("CoreGraphics", .{});
     bench.root_module.linkFramework("IOKit", .{});
+    bench.root_module.linkFramework("IOSurface", .{});
+    bench.root_module.linkFramework("QuartzCore", .{});
     const bench_run = b.addRunArtifact(bench);
     bench_run.addPassthruArgs();
     bench_run.has_side_effects = true;
@@ -75,5 +79,7 @@ pub fn build(b: *std.Build) void {
     }) });
     tests.root_module.linkFramework("CoreGraphics", .{});
     tests.root_module.linkFramework("IOKit", .{});
+    tests.root_module.linkFramework("IOSurface", .{});
+    tests.root_module.linkFramework("QuartzCore", .{});
     b.step("test", "Run nanokeep tests").dependOn(&b.addRunArtifact(tests).step);
 }

@@ -3,6 +3,7 @@ const nanoui = @import("nanoui");
 const walk = @import("walk.zig");
 const plist = @import("plist.zig");
 const objc = nanoui.objc;
+const assert = std.debug.assert;
 
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
 extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
@@ -24,7 +25,8 @@ const max_fat_archs = 16;
 const header_read = 512;
 const O_RDONLY = 0;
 const F_OK = 0;
-const folder_depth = 1;
+const folder_depth: u8 = 1;
+const max_dir_entries: u32 = 1 << 16;
 
 pub const Kind = enum {
     unknown,
@@ -81,7 +83,7 @@ pub const AppInfo = struct {
     size: walk.Size = .{},
     measured: bool = false,
 
-    fn free(a: AppInfo, gpa: std.mem.Allocator) void {
+    fn free(a: *const AppInfo, gpa: std.mem.Allocator) void {
         gpa.free(a.path);
         gpa.free(a.name);
         gpa.free(a.version);
@@ -125,7 +127,7 @@ const Listing = struct {
     }
 
     fn free(l: *Listing, gpa: std.mem.Allocator) void {
-        for (l.apps.items) |a| a.free(gpa);
+        for (l.apps.items) |*a| a.free(gpa);
         l.apps.deinit(gpa);
         gpa.destroy(l);
     }
@@ -139,44 +141,81 @@ const Listing = struct {
         }.lt);
     }
 
-    fn listDir(l: *Listing, dir: []const u8, depth: u8) !void {
+    fn listDir(l: *Listing, root_dir: []const u8, max_depth: u8) !void {
+        assert(root_dir.len > 0);
+        assert(max_depth <= folder_depth);
         const gpa = l.inv.gpa;
-        const dir_z = try gpa.dupeSentinel(u8, dir, 0);
-        defer gpa.free(dir_z);
-        var d = Dir.open(dir_z) orelse return;
-        defer d.close();
-        while (d.next()) |ent| {
-            if (ent.kind != DT_DIR) continue;
-            const name = ent.name;
-            if (name.len == 0 or name[0] == '.') continue;
-            const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ dir, name });
-            defer gpa.free(path);
-            if (std.mem.endsWith(u8, name, ".app")) {
-                try l.add(path);
-            } else if (depth > 0) try l.listDir(path, depth - 1);
+        const Pending = struct { path: []u8, depth: u8 };
+        var queue: std.ArrayList(Pending) = .empty;
+        defer {
+            for (queue.items) |item| gpa.free(item.path);
+            queue.deinit(gpa);
         }
+
+        try queue.append(gpa, .{ .path = try gpa.dupe(u8, root_dir), .depth = max_depth });
+        var head: usize = 0;
+        for (0..max_dir_entries) |_| {
+            if (head >= queue.items.len) break;
+            const cur = queue.items[head];
+            head += 1;
+
+            const dir_z = try gpa.dupeSentinel(u8, cur.path, 0);
+            defer gpa.free(dir_z);
+
+            var d = Dir.open(dir_z) orelse continue;
+            defer d.close();
+
+            for (0..max_dir_entries) |_| {
+                const ent = d.next() orelse break;
+                if (ent.kind != DT_DIR) continue;
+                const name = ent.name;
+                if (name.len == 0 or name[0] == '.') continue;
+                const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ cur.path, name });
+                if (std.mem.endsWith(u8, name, ".app")) {
+                    defer gpa.free(path);
+                    try l.add(path);
+                } else if (cur.depth > 0) {
+                    queue.append(gpa, .{ .path = path, .depth = cur.depth - 1 }) catch |err| {
+                        gpa.free(path);
+                        return err;
+                    };
+                } else {
+                    gpa.free(path);
+                }
+            }
+        }
+        assert(head == queue.items.len);
     }
 
     fn add(l: *Listing, path: []const u8) !void {
+        assert(path.len > 0);
         const gpa = l.inv.gpa;
         var info: AppInfo = .{ .path = try gpa.dupeSentinel(u8, path, 0), .name = undefined, .version = undefined };
         errdefer gpa.free(info.path);
+
         const plist_path = try std.fmt.allocPrintSentinel(gpa, "{s}/Contents/Info.plist", .{path}, 0);
         defer gpa.free(plist_path);
+
         const data = plist.readFile(gpa, plist_path) catch try gpa.alloc(u8, 0);
         defer gpa.free(data);
+
         info.name = try firstString(gpa, data, &.{ "CFBundleDisplayName", "CFBundleName" }) orelse try gpa.dupe(u8, appName(path));
         errdefer gpa.free(info.name);
+
         info.version = try firstString(gpa, data, &.{ "CFBundleShortVersionString", "CFBundleVersion" }) orelse try gpa.alloc(u8, 0);
         errdefer gpa.free(info.version);
+
         if (try plist.string(gpa, data, "CFBundleExecutable")) |exe| {
             defer gpa.free(exe);
+
             const exe_path = try std.fmt.allocPrintSentinel(gpa, "{s}/Contents/MacOS/{s}", .{ path, exe }, 0);
             defer gpa.free(exe_path);
+
             info.kind = readKind(exe_path);
         }
         const receipt = try std.fmt.allocPrintSentinel(gpa, "{s}/Contents/_MASReceipt/receipt", .{path}, 0);
         defer gpa.free(receipt);
+
         info.app_store = access(receipt, F_OK) == 0;
         try l.apps.append(gpa, info);
     }
@@ -209,7 +248,7 @@ pub const Inventory = struct {
     }
 
     fn clear(inv: *Inventory) void {
-        for (inv.apps.items) |a| a.free(inv.gpa);
+        for (inv.apps.items) |*a| a.free(inv.gpa);
         inv.apps.clearRetainingCapacity();
     }
 
@@ -235,6 +274,8 @@ pub const Inventory = struct {
     }
 
     fn listed(inv: *Inventory, l: *Listing) void {
+        assert(inv.listing == l);
+        assert(inv.measuring == null);
         if (l.thread) |t| t.join();
         inv.clear();
         inv.apps.deinit(inv.gpa);
@@ -248,6 +289,8 @@ pub const Inventory = struct {
     }
 
     fn startMeasure(inv: *Inventory) void {
+        assert(inv.measuring == null);
+        assert(inv.listing == null);
         const n = inv.apps.items.len;
         const paths = inv.gpa.alloc([:0]const u8, n) catch return;
         var copied: usize = 0;
@@ -275,23 +318,29 @@ pub const Inventory = struct {
     }
 
     fn measured(inv: *Inventory, m: *Measure) void {
+        assert(inv.measuring == m);
         if (m.thread) |t| t.join();
         const current = m.generation == inv.generation;
-        if (current) for (inv.apps.items, m.out) |*a, s| {
-            a.size = s;
-            a.measured = true;
-        };
+        if (current) {
+            assert(inv.apps.items.len == m.out.len);
+            for (inv.apps.items, m.out) |*a, s| {
+                a.size = s;
+                a.measured = true;
+            }
+        }
         inv.freeMeasure(m);
         if (!current) inv.startMeasure();
         inv.tell();
     }
 
     fn freePaths(inv: *Inventory, paths: [][:0]const u8, copied: usize) void {
+        assert(copied <= paths.len);
         for (paths[0..copied]) |p| inv.gpa.free(p);
         inv.gpa.free(paths);
     }
 
     fn freeMeasure(inv: *Inventory, m: *Measure) void {
+        assert(inv.measuring == m);
         inv.freePaths(m.paths, m.paths.len);
         inv.gpa.free(m.out);
         inv.gpa.destroy(m);
@@ -299,6 +348,8 @@ pub const Inventory = struct {
     }
 
     pub fn remove(inv: *Inventory, index: usize) void {
+        assert(index < inv.apps.items.len);
+        assert(inv.listing == null);
         if (inv.measuring) |m| m.pool.cancel.store(true, .monotonic);
         inv.generation += 1;
         const a = inv.apps.orderedRemove(index);

@@ -9,6 +9,7 @@ const app_mod = @import("app.zig");
 const theme = @import("theme.zig");
 const App = app_mod.App;
 const Hue = theme.Hue;
+const assert = std.debug.assert;
 
 pub const cpu_tint: Hue = .violet;
 pub const memory_tint: Hue = .sand;
@@ -171,6 +172,112 @@ pub fn stacked(c: *ui.Context, slices: []const Slice, height: f32) void {
     };
 }
 
+pub const DotGrid = struct {
+    buf: []u8,
+    w: u32,
+    h: u32,
+    scale: f32,
+    half: f32,
+    dim: usize,
+    mask: [32 * 32]u8,
+
+    pub fn draw(g: *const DotGrid, c: *ui.Context, style: ui.Style) void {
+        assert(g.w > 0);
+        assert(g.h > 0);
+        ui.texture(c, style, .{ .width = g.w, .height = g.h, .bgra = g.buf }, .{ 0, 0, 1, 1 }, 1);
+    }
+
+    pub fn stamp(g: *DotGrid, cx_pt: f32, cy_pt: f32, color: ui.Color) void {
+        assert(g.dim > 0 and g.dim <= 32);
+        assert(g.buf.len == @as(usize, g.w) * g.h * 4);
+        const a = std.math.clamp(color.a, 0, 1);
+        if (a <= 0) return;
+        const sa: u16 = @intFromFloat(@round(a * 255));
+        const sr: u16 = @intFromFloat(@round(std.math.clamp(color.r, 0, 1) * a * 255));
+        const sg: u16 = @intFromFloat(@round(std.math.clamp(color.g, 0, 1) * a * 255));
+        const sb: u16 = @intFromFloat(@round(std.math.clamp(color.b, 0, 1) * a * 255));
+        const ox: isize = @intFromFloat(@round(cx_pt * g.scale - g.half));
+        const oy: isize = @intFromFloat(@round(cy_pt * g.scale - g.half));
+        const x0: usize = @intCast(@max(@as(isize, 0), ox));
+        const y0: usize = @intCast(@max(@as(isize, 0), oy));
+        const x1: usize = @intCast(@min(@as(isize, @intCast(g.w)), ox + @as(isize, @intCast(g.dim))));
+        const y1: usize = @intCast(@min(@as(isize, @intCast(g.h)), oy + @as(isize, @intCast(g.dim))));
+        if (x0 >= x1 or y0 >= y1) return;
+        const stride: usize = @as(usize, g.w) * 4;
+        for (y0..y1) |y| {
+            const my: usize = @intCast(@as(isize, @intCast(y)) - oy);
+            const mrow = g.mask[my * g.dim ..][0..g.dim];
+            const row = g.buf[y * stride ..][0..stride];
+            for (x0..x1) |x| {
+                const mx: usize = @intCast(@as(isize, @intCast(x)) - ox);
+                const cov = mrow[mx];
+                if (cov == 0) continue;
+                const d = row[x * 4 ..][0..4];
+                if (cov == 255 and d[3] == 0) {
+                    d.* = .{ @intCast(sb), @intCast(sg), @intCast(sr), @intCast(sa) };
+                    continue;
+                }
+                const ma = (sa * cov + 127) >> 8;
+                const mr = (sr * cov + 127) >> 8;
+                const mg = (sg * cov + 127) >> 8;
+                const mb = (sb * cov + 127) >> 8;
+                if (d[3] == 0) {
+                    d.* = .{ @intCast(mb), @intCast(mg), @intCast(mr), @intCast(ma) };
+                } else {
+                    const inv: u16 = 255 - ma;
+                    d.* = .{
+                        @intCast(@min(255, mb + ((@as(u16, d[0]) * inv + 127) >> 8))),
+                        @intCast(@min(255, mg + ((@as(u16, d[1]) * inv + 127) >> 8))),
+                        @intCast(@min(255, mr + ((@as(u16, d[2]) * inv + 127) >> 8))),
+                        @intCast(@min(255, ma + ((@as(u16, d[3]) * inv + 127) >> 8))),
+                    };
+                }
+            }
+        }
+    }
+};
+
+pub fn premulColor(color: ui.Color) [4]u8 {
+    const a = std.math.clamp(color.a, 0, 1);
+    return .{
+        @intFromFloat(@round(std.math.clamp(color.b, 0, 1) * a * 255)),
+        @intFromFloat(@round(std.math.clamp(color.g, 0, 1) * a * 255)),
+        @intFromFloat(@round(std.math.clamp(color.r, 0, 1) * a * 255)),
+        @intFromFloat(@round(a * 255)),
+    };
+}
+
+pub fn dotMatrix(c: *ui.Context, cols: usize, rows: usize, w_pt: f32, h_pt: f32, dot_pt: f32, gap_pt: f32, bgra: []const u8) void {
+    assert(cols > 0 and rows > 0);
+    assert(dot_pt > 0);
+    assert(bgra.len == cols * rows * 4);
+    ui.texture(c, .{ .width = .{ .px = w_pt }, .height = .{ .px = h_pt } }, .{ .width = @intCast(cols), .height = @intCast(rows), .bgra = bgra }, .{ -dot_pt, -gap_pt, 0, 0 }, 1);
+}
+
+pub fn dotGrid(c: *ui.Context, w_pt: f32, h_pt: f32, dot_pt: f32) ?DotGrid {
+    assert(w_pt > 0 and h_pt > 0);
+    assert(dot_pt > 0);
+    const scale: f32 = 1;
+    const w: u32 = @max(1, @as(u32, @intFromFloat(@ceil(w_pt * scale))));
+    const h: u32 = @max(1, @as(u32, @intFromFloat(@ceil(h_pt * scale))));
+    const buf = c.alloc().alloc(u8, @as(usize, w) * h * 4) catch return null;
+    @memset(buf, 0);
+    const dim: usize = @min(32, @max(3, @as(usize, @intFromFloat(@ceil(dot_pt * scale))) + 2));
+    const center_px = @as(f32, @floatFromInt(dim)) * 0.5;
+    const rad = dot_pt * 0.5 * scale;
+    var g = DotGrid{ .buf = buf, .w = w, .h = h, .scale = scale, .half = center_px, .dim = dim, .mask = @splat(0) };
+    for (0..dim) |y| {
+        const dy = @as(f32, @floatFromInt(y)) + 0.5 - center_px;
+        for (0..dim) |x| {
+            const dx = @as(f32, @floatFromInt(x)) + 0.5 - center_px;
+            const d = @sqrt(dx * dx + dy * dy) - rad;
+            const cov = std.math.clamp(0.5 - d, 0, 1);
+            g.mask[y * dim + x] = @intFromFloat(@round(cov * 255));
+        }
+    }
+    return g;
+}
+
 pub fn donut(c: *ui.Context, size: f32, slices: []const Slice, center: []const u8, sub: []const u8) void {
     const th = c.theme;
     const box = ui.div(c).w(size).h(size).center();
@@ -179,23 +286,27 @@ pub fn donut(c: *ui.Context, size: f32, slices: []const Slice, center: []const u
     for (slices) |s| total += s.value;
     const dot_size = @max(3, size * 0.055);
     const rings = 3;
-    for (0..rings) |ring| {
-        const r = size / 2 - dot_size / 2 - @as(f32, @floatFromInt(ring)) * dot_size * 1.35;
-        const n: usize = @intFromFloat(@max(12, 2 * std.math.pi * r / (dot_size * 1.45)));
-        for (0..n) |i| {
-            const at = (@as(f32, @floatFromInt(i)) + 0.5) / @as(f32, @floatFromInt(n));
-            const a = at * 2 * std.math.pi;
-            var color = th.border;
-            var acc: f32 = 0;
-            for (slices) |s| {
-                acc += s.value / @max(total, 0.0001);
-                if (at <= acc) {
-                    color = s.color;
-                    break;
+    if (dotGrid(c, size, size, dot_size)) |g_init| {
+        var g = g_init;
+        for (0..rings) |ring| {
+            const r = size / 2 - dot_size / 2 - @as(f32, @floatFromInt(ring)) * dot_size * 1.35;
+            const n: usize = @intFromFloat(@max(12, 2 * std.math.pi * r / (dot_size * 1.45)));
+            for (0..n) |i| {
+                const at = (@as(f32, @floatFromInt(i)) + 0.5) / @as(f32, @floatFromInt(n));
+                const a = at * 2 * std.math.pi;
+                var color = th.border;
+                var acc: f32 = 0;
+                for (slices) |s| {
+                    acc += s.value / @max(total, 0.0001);
+                    if (at <= acc) {
+                        color = s.color;
+                        break;
+                    }
                 }
+                g.stamp(size / 2 + r * @sin(a), size / 2 - r * @cos(a), color);
             }
-            _ = c.leaf(.{ .absolute = true, .offset = .{ .x = size / 2 + r * @sin(a) - dot_size / 2, .y = size / 2 - r * @cos(a) - dot_size / 2 }, .width = .{ .px = dot_size }, .height = .{ .px = dot_size }, .radius = dot_size / 2, .background = color }, .none, null);
         }
+        g.draw(c, .{ .absolute = true, .width = .{ .px = size }, .height = .{ .px = size } });
     }
     const t = ui.div(c).column().itemsCenter();
     defer t.end();
@@ -203,7 +314,7 @@ pub fn donut(c: *ui.Context, size: f32, slices: []const Slice, center: []const u
     if (sub.len > 0) ui.text(c, sub, .{ .size = size * 0.085, .color = th.muted });
 }
 
-pub const Series = struct { color: Hue, value: *const fn (metrics.Sample) f32 };
+pub const Series = struct { color: Hue, value: *const fn (*const metrics.Sample) f32 };
 
 pub const ChartOptions = struct {
     rows: usize = 14,
@@ -217,12 +328,14 @@ pub const ChartOptions = struct {
 const unmeasured_chart_w = 160;
 
 pub fn chart(c: *ui.Context, a: *App, key: []const u8, tint: Hue, series: []const Series, opts: ChartOptions) void {
+    assert(opts.rows > 0);
+    assert(series.len <= 4);
     const th = c.theme;
     const color = theme.hue(c, tint);
     ui.key(c, key);
     const panel = ui.div(c).column().wFull().p(opts.pad).gap(6).rounded(inset).bg(color.alpha(0.09)).clip();
     defer panel.end();
-    const grid = ui.div(c).column().wFull().gap(opts.gap);
+    const grid = ui.div(c).column().wFull();
     const rect = grid.interaction().rect;
     if (rect == null) c.frameIn(0);
     const width = if (rect) |r| r.w else unmeasured_chart_w;
@@ -237,26 +350,30 @@ pub fn chart(c: *ui.Context, a: *App, key: []const u8, tint: Hue, series: []cons
         var acc: f32 = 0;
         const s = h.column(now, span, shown, i, app_mod.interval * 1.5);
         for (0..4) |k| {
-            if (s != null and k < series.len) acc += series[k].value(s.?) / @max(opts.max, 0.0001);
+            if (s != null and k < series.len) acc += series[k].value(&s.?) / @max(opts.max, 0.0001);
             heights[i][k] = if (s == null) 0 else @intFromFloat(@min(rows_f, @round(@min(acc, 1) * rows_f)));
         }
         if (s != null and series.len > 0 and heights[i][series.len - 1] == 0 and acc > 0.002) heights[i][series.len - 1] = 1;
     }
-    const empty = color.alpha(0.2);
-    for (0..opts.rows) |r| {
-        ui.key(c, c.print("r{d}", .{r}));
-        const row = ui.div(c).row().wFull().justifyBetween();
-        defer row.end();
-        const level: u8 = @intCast(opts.rows - 1 - r);
-        for (0..shown) |i| {
-            var fill = empty;
-            for (0..series.len) |k| if (level < heights[i][k]) {
-                fill = theme.hue(c, series[k].color);
-                break;
-            };
-            dot(c, opts.dot, fill);
+    const grid_h: f32 = @as(f32, @floatFromInt(opts.rows)) * opts.dot + @as(f32, @floatFromInt(opts.rows - 1)) * opts.gap;
+    if (c.alloc().alloc(u8, shown * opts.rows * 4)) |buf| {
+        const empty = premulColor(color.alpha(0.2));
+        var palette: [4][4]u8 = @splat(empty);
+        for (series, 0..) |ser, k| palette[k] = premulColor(theme.hue(c, ser.color));
+        for (0..opts.rows) |r| {
+            const level: u8 = @intCast(opts.rows - 1 - r);
+            const row_off = r * shown;
+            for (0..shown) |i| {
+                var fill = empty;
+                for (0..series.len) |k| if (level < heights[i][k]) {
+                    fill = palette[k];
+                    break;
+                };
+                buf[(row_off + i) * 4 ..][0..4].* = fill;
+            }
         }
-    }
+        dotMatrix(c, shown, opts.rows, width, grid_h, opts.dot, opts.gap, buf);
+    } else |_| {}
     grid.end();
     if (!opts.axis) return;
     const axis = ui.div(c).row().wFull().justifyBetween();
@@ -282,6 +399,7 @@ fn metricOf(g: *const groups.Group, m: Metric) f64 {
 }
 
 pub fn top(a: *App, m: Metric, out: []u32) usize {
+    assert(out.len > 0);
     const list = a.everyone.groups.items;
     var n: usize = 0;
     for (list, 0..) |*g, i| {
@@ -293,6 +411,7 @@ pub fn top(a: *App, m: Metric, out: []u32) usize {
         out[at] = @intCast(i);
         if (n < out.len) n += 1;
     }
+    assert(n <= out.len);
     return n;
 }
 
@@ -325,7 +444,7 @@ pub fn topList(c: *ui.Context, a: *App, title: []const u8, icon: []const u8, tin
         defer link.end();
         if (link.clicked()) {
             a.page = .processes;
-            a.show = @intFromEnum(groups.Show.all);
+            a.show = @backingInt(groups.Show.all);
             a.sort = sort;
             a.reversed = false;
         }
@@ -348,7 +467,7 @@ pub fn topList(c: *ui.Context, a: *App, title: []const u8, icon: []const u8, tin
             defer r.end();
             if (r.clicked()) {
                 a.page = .processes;
-                a.show = @intFromEnum(groups.Show.all);
+                a.show = @backingInt(groups.Show.all);
                 a.sort = sort;
                 a.reversed = false;
                 a.selected = .{ .group = g.key };
@@ -464,8 +583,8 @@ pub fn pageHeader(c: *ui.Context, a: *App, title: []const u8, sub: []const u8, r
         const ranges = std.enums.values(app_mod.Range);
         var titles: [ranges.len][]const u8 = undefined;
         for (ranges, 0..) |r, i| titles[i] = r.title();
-        var sel: usize = @intFromEnum(a.range);
-        if (segmented(c, &titles, &sel)) a.range = @enumFromInt(sel);
+        var sel: usize = @backingInt(a.range);
+        if (segmented(c, &titles, &sel)) a.range = @fromBackingInt(@intCast(sel));
     }
     pauseButton(c, a);
 }

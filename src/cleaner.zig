@@ -4,6 +4,7 @@ const walk = @import("walk.zig");
 const run = @import("run.zig");
 const worktree = @import("worktree.zig");
 const objc = nanoui.objc;
+const assert = std.debug.assert;
 
 extern "c" fn clock_gettime_nsec_np(clock: c_int) u64;
 extern "c" fn time(t: ?*i64) i64;
@@ -16,7 +17,8 @@ const DT_REG = @import("dir.zig").DT_REG;
 const CLOCK_MONOTONIC_RAW = 4;
 const F_OK = 0;
 const stale_seconds = 3 * std.time.s_per_day;
-const max_session_depth = 4;
+const max_session_depth: u8 = 4;
+const max_dir_entries: u32 = 1 << 16;
 const rm_forever = [_][]const u8{ "/bin/rm", "-rf", "--" };
 const forever_batch = 100;
 
@@ -78,6 +80,11 @@ pub const specs = [_]Spec{
     .{ .kind = .trash, .title = "Trash", .desc = "Deleted for good", .note = "What is in the Trash is deleted for good.", .doing = "Measuring the Trash…", .forever = true, .selected = false, .sources = &.{.{ .dir = ".Trash" }} },
 };
 
+comptime {
+    assert(specs.len == std.enums.values(Kind).len);
+    for (specs, 0..) |spec, i| assert(@backingInt(spec.kind) == i);
+}
+
 pub const Item = struct {
     path: [:0]u8,
     repo: ?[:0]u8 = null,
@@ -89,14 +96,15 @@ pub const Gathered = struct {
     denied: bool = false,
 };
 
-fn keepItems(gpa: std.mem.Allocator, from: Gathered) Gathered {
+fn keepItems(gpa: std.mem.Allocator, from: *const Gathered) Gathered {
     var g: Gathered = .{ .denied = from.denied };
     g.items.ensureTotalCapacityPrecise(gpa, from.items.items.len) catch return g;
-    for (from.items.items) |it| {
+    for (from.items.items) |*it| {
         const path = gpa.dupeSentinel(u8, it.path, 0) catch break;
         const repo = if (it.repo) |r| gpa.dupeSentinel(u8, r, 0) catch break else null;
         g.items.appendAssumeCapacity(.{ .path = path, .repo = repo, .size = it.size });
     }
+    assert(g.items.items.len <= from.items.items.len);
     return g;
 }
 
@@ -165,22 +173,29 @@ pub const Progress = struct {
 
 pub const Caches = struct { old: *const walk.Cache, new: *walk.Cache, gpa: std.mem.Allocator };
 
-pub fn measureCategory(gpa: std.mem.Allocator, env: Env, g: *Gathered, spec: *const Spec, progress: *Progress, caches: Caches) void {
-    for (spec.sources) |src| listSource(gpa, env, g, src) catch {};
+pub fn measureCategory(gpa: std.mem.Allocator, env: *const Env, g: *Gathered, spec: *const Spec, progress: *Progress, caches: *const Caches) void {
+    assert(env.home.len > 0);
+    for (spec.sources) |*src| listSource(gpa, env, g, src) catch {};
     const age: ?i64 = minAge(spec.kind);
     const n = g.items.items.len;
     const cached = if (age == null) n else 0;
+
     const paths = gpa.alloc([:0]const u8, n) catch return;
     defer gpa.free(paths);
+
     const prev = gpa.alloc(?*const walk.Tree, cached) catch return;
     defer gpa.free(prev);
+
     const trees = gpa.alloc(?walk.Tree, cached) catch return;
     defer gpa.free(trees);
+
     @memset(trees, null);
     for (g.items.items, paths) |it, *p| p.* = it.path;
     for (paths[0..cached], prev) |p, *t| t.* = caches.old.get(p);
+
     const out = gpa.alloc(walk.Size, n) catch return;
     defer gpa.free(out);
+
     @memset(out, .{});
     var pool: walk.Pool = .{ .gpa = caches.gpa, .paths = paths, .out = out, .stop = &progress.stop, .measured = &progress.measured, .listed = &progress.listed, .prev = prev, .trees = trees };
     pool.run();
@@ -188,7 +203,8 @@ pub fn measureCategory(gpa: std.mem.Allocator, env: Env, g: *Gathered, spec: *co
     for (g.items.items, out) |*it, size| it.size = size;
     if (age) |min_age| {
         var k: usize = 0;
-        while (k < g.items.items.len) {
+        for (0..n) |_| {
+            if (k >= g.items.items.len) break;
             const it = g.items.items[k];
             if (env.now - it.size.newest < min_age) {
                 _ = progress.measured.fetchSub(it.size.bytes, .monotonic);
@@ -203,18 +219,21 @@ pub fn measureCategory(gpa: std.mem.Allocator, env: Env, g: *Gathered, spec: *co
     }.gt);
 }
 
-fn listSource(gpa: std.mem.Allocator, env: Env, g: *Gathered, src: Source) !void {
+fn listSource(gpa: std.mem.Allocator, env: *const Env, g: *Gathered, src: *const Source) !void {
+    assert(env.home.len > 0);
     if (src.kind == .worktrees) {
         var found = try worktree.find(gpa, env.home);
         defer found.deinit(gpa);
+
         for (found.items) |f| try g.items.append(gpa, .{ .path = f.path, .repo = f.repo });
         return;
     }
     if (src.kind == .sessions) {
         const root = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ env.home, src.dir }, 0);
         defer gpa.free(root);
+
         if (access(root, F_OK) != 0) return;
-        return listSessions(gpa, g, root, 0);
+        return listSessions(gpa, g, root);
     }
     if (src.kind == .temp and env.tmpdir.len == 0) return;
     const dir_z = if (src.kind == .temp)
@@ -222,13 +241,16 @@ fn listSource(gpa: std.mem.Allocator, env: Env, g: *Gathered, src: Source) !void
     else
         try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ env.home, src.dir }, 0);
     defer gpa.free(dir_z);
+
     if (access(dir_z, F_OK) != 0) return;
     var dir = Dir.open(dir_z) orelse {
         g.denied = true;
         return;
     };
     defer dir.close();
-    while (dir.next()) |ent| {
+
+    for (0..max_dir_entries) |_| {
+        const ent = dir.next() orelse break;
         const name = ent.name;
         if (!keep(src.filter, name)) continue;
         const path = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir_z, name }, 0);
@@ -239,30 +261,52 @@ fn listSource(gpa: std.mem.Allocator, env: Env, g: *Gathered, src: Source) !void
     }
 }
 
-fn listSessions(gpa: std.mem.Allocator, g: *Gathered, dir_z: [:0]const u8, depth: usize) !void {
-    var dir = Dir.open(dir_z) orelse {
-        g.denied = true;
-        return;
-    };
-    defer dir.close();
-    while (dir.next()) |ent| {
-        const name = ent.name;
-        if (!keep(.any, name)) continue;
-        if (ent.kind == DT_DIR and depth < max_session_depth) {
-            const sub = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir_z, name }, 0);
-            defer gpa.free(sub);
-            try listSessions(gpa, g, sub, depth + 1);
-        } else if (ent.kind == DT_REG and std.mem.endsWith(u8, name, ".jsonl")) {
-            const path = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir_z, name }, 0);
-            g.items.append(gpa, .{ .path = path }) catch {
-                gpa.free(path);
-                return error.OutOfMemory;
-            };
+fn listSessions(gpa: std.mem.Allocator, g: *Gathered, root_z: [:0]const u8) !void {
+    assert(root_z.len > 0);
+    const Pending = struct { path: [:0]u8, depth: u8 };
+    var queue: std.ArrayList(Pending) = .empty;
+    defer {
+        for (queue.items) |item| gpa.free(item.path);
+        queue.deinit(gpa);
+    }
+
+    try queue.append(gpa, .{ .path = try gpa.dupeSentinel(u8, root_z, 0), .depth = 0 });
+    var head: usize = 0;
+    for (0..max_dir_entries) |_| {
+        if (head >= queue.items.len) break;
+        const cur = queue.items[head];
+        head += 1;
+
+        var dir = Dir.open(cur.path) orelse {
+            g.denied = true;
+            continue;
+        };
+        defer dir.close();
+
+        for (0..max_dir_entries) |_| {
+            const ent = dir.next() orelse break;
+            const name = ent.name;
+            if (!keep(.any, name)) continue;
+            if (ent.kind == DT_DIR and cur.depth < max_session_depth) {
+                const sub = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ cur.path, name }, 0);
+                queue.append(gpa, .{ .path = sub, .depth = cur.depth + 1 }) catch |err| {
+                    gpa.free(sub);
+                    return err;
+                };
+            } else if (ent.kind == DT_REG and std.mem.endsWith(u8, name, ".jsonl")) {
+                const path = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ cur.path, name }, 0);
+                g.items.append(gpa, .{ .path = path }) catch {
+                    gpa.free(path);
+                    return error.OutOfMemory;
+                };
+            }
         }
     }
+    assert(head == queue.items.len);
 }
 
-fn stillWanted(gpa: std.mem.Allocator, a: Action, now: i64) bool {
+fn stillWanted(gpa: std.mem.Allocator, a: *const Action, now: i64) bool {
+    assert(a.path.len > 0);
     if (a.how == .worktree) return worktree.isRemovable(gpa, a.path);
     if (access(a.path, F_OK) != 0) return false;
     const min_age = a.min_age orelse return true;
@@ -270,16 +314,19 @@ fn stillWanted(gpa: std.mem.Allocator, a: Action, now: i64) bool {
 }
 
 fn deleteForever(gpa: std.mem.Allocator, batch: []const Action, r: *Result) void {
+    assert(batch.len > 0);
+    assert(batch.len <= forever_batch);
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
+
     const ran = ran: {
         argv.appendSlice(gpa, &rm_forever) catch break :ran false;
-        for (batch) |a| argv.append(gpa, a.path) catch break :ran false;
+        for (batch) |*a| argv.append(gpa, a.path) catch break :ran false;
         const done = run.capture(gpa, argv.items) catch break :ran false;
         done.deinit(gpa);
         break :ran true;
     };
-    for (batch) |a| {
+    for (batch) |*a| {
         if (ran and access(a.path, F_OK) != 0) r.deleted += a.bytes else r.failed += 1;
     }
 }
@@ -288,9 +335,11 @@ fn perform(gpa: std.mem.Allocator, actions: []const Action, trash_fn: TrashFn, n
     var r: Result = .{};
     var forever: std.ArrayList(Action) = .empty;
     defer forever.deinit(gpa);
+
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer scratch.deinit();
-    for (actions) |a| {
+
+    for (actions) |*a| {
         _ = scratch.reset(.retain_capacity);
         if (!stillWanted(scratch.allocator(), a, now)) {
             r.kept += 1;
@@ -307,17 +356,19 @@ fn perform(gpa: std.mem.Allocator, actions: []const Action, trash_fn: TrashFn, n
             } else {
                 r.failed += 1;
             },
-            .forever => forever.append(gpa, a) catch {
+            .forever => forever.append(gpa, a.*) catch {
                 r.failed += 1;
             },
         }
     }
     var rest: []const Action = forever.items;
-    while (rest.len > 0) {
+    for (0..actions.len + 1) |_| {
+        if (rest.len == 0) break;
         const n = @min(rest.len, forever_batch);
         deleteForever(gpa, rest[0..n], &r);
         rest = rest[n..];
     }
+    assert(rest.len == 0);
     return r;
 }
 
@@ -349,12 +400,14 @@ const Job = struct {
         }
         var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         defer scratch.deinit();
+
+        const caches: Caches = .{ .old = &j.cl.cache, .new = &j.cache, .gpa = j.cache_mem.allocator() };
         for (&j.lists, &specs, 0..) |*g, *spec, i| {
             if (j.progress.stop.load(.monotonic)) return;
             _ = scratch.reset(.retain_capacity);
             var gathered: Gathered = .{};
-            measureCategory(scratch.allocator(), j.env, &gathered, spec, &j.progress, .{ .old = &j.cl.cache, .new = &j.cache, .gpa = j.cache_mem.allocator() });
-            g.* = keepItems(j.found_mem.allocator(), gathered);
+            measureCategory(scratch.allocator(), &j.env, &gathered, spec, &j.progress, &caches);
+            g.* = keepItems(j.found_mem.allocator(), &gathered);
             if (j.progress.stop.load(.monotonic)) return;
             j.done.store(i + 1, .release);
             if (threaded) objc.dispatchMain(j, stepped);
@@ -470,7 +523,7 @@ pub const Cleaner = struct {
         cl.applied = 0;
         cl.cancelled = false;
         cl.scanned = false;
-        cl.start(.{ .cl = cl, .env = cl.env(), .clean = false }, .scanning);
+        cl.start(&.{ .cl = cl, .env = cl.env(), .clean = false }, .scanning);
     }
 
     pub fn cancel(cl: *Cleaner) void {
@@ -495,6 +548,8 @@ pub const Cleaner = struct {
 
     fn apply(cl: *Cleaner, j: *Job) void {
         const done = j.done.load(.acquire);
+        assert(done <= specs.len);
+        assert(cl.applied <= done);
         while (cl.applied < done) : (cl.applied += 1) {
             const c = &cl.cats[cl.applied];
             std.mem.swap(Gathered, &c.found, &j.lists[cl.applied]);
@@ -504,6 +559,7 @@ pub const Cleaner = struct {
 
     pub fn clean(cl: *Cleaner) void {
         if (cl.job != null) return;
+        assert(cl.phase == .idle);
         var actions: std.ArrayList(Action) = .empty;
         var skipped: u32 = 0;
         for (&cl.cats) |*c| {
@@ -527,16 +583,25 @@ pub const Cleaner = struct {
             }
         }
         const owned = actions.toOwnedSlice(cl.gpa) catch return actions.deinit(cl.gpa);
-        cl.start(.{ .cl = cl, .env = cl.env(), .clean = true, .actions = owned, .skipped = skipped }, .cleaning);
+        cl.start(&.{ .cl = cl, .env = cl.env(), .clean = true, .actions = owned, .skipped = skipped }, .cleaning);
     }
 
     fn env(cl: *const Cleaner) Env {
         return .{ .home = cl.home, .tmpdir = cl.tmpdir, .now = time(null) };
     }
 
-    fn start(cl: *Cleaner, job: Job, phase: Phase) void {
-        const j = cl.gpa.create(Job) catch return;
-        j.* = job;
+    fn start(cl: *Cleaner, job: *const Job, phase: Phase) void {
+        assert(cl.job == null);
+        assert(phase != .idle);
+        const j = cl.gpa.create(Job) catch {
+            for (job.actions) |a| {
+                cl.gpa.free(a.path);
+                if (a.repo) |r| cl.gpa.free(r);
+            }
+            cl.gpa.free(job.actions);
+            return;
+        };
+        j.* = job.*;
         cl.job = j;
         cl.phase = phase;
         cl.started = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
@@ -581,4 +646,3 @@ pub const Cleaner = struct {
         if (cl.on_change) |n| n.func(n.ctx);
     }
 };
-

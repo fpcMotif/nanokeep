@@ -1,5 +1,6 @@
 const std = @import("std");
 const iokit = @import("iokit.zig");
+const assert = std.debug.assert;
 
 extern "c" fn mach_host_self() c_uint;
 extern "c" fn host_processor_info(host: c_uint, flavor: c_int, count: *c_uint, info: *?[*]c_int, info_count: *c_uint) c_int;
@@ -9,6 +10,31 @@ extern "c" var mach_task_self_: c_uint;
 extern "c" var vm_kernel_page_size: usize;
 extern "c" fn sysctlbyname(name: [*:0]const u8, old: ?*anyopaque, oldlen: ?*usize, new: ?*const anyopaque, newlen: usize) c_int;
 extern "c" fn getloadavg(load: *[3]f64, n: c_int) c_int;
+extern "c" fn statfs(path: [*:0]const u8, buf: *StatFs) c_int;
+
+pub const StatFs = extern struct {
+    bsize: u32,
+    iosize: i32,
+    blocks: u64,
+    bfree: u64,
+    bavail: u64,
+    files: u64,
+    ffree: u64,
+    fsid: [2]i32,
+    owner: u32,
+    fstype: u32,
+    flags: u32,
+    fssubtype: u32,
+    fstypename: [16]u8,
+    mntonname: [1024]u8,
+    mntfromname: [1024]u8,
+    flags_ext: u32,
+    reserved: [7]u32,
+};
+
+comptime {
+    assert(@sizeOf(StatFs) == 2168);
+}
 
 const PROCESSOR_CPU_LOAD_INFO = 2;
 const HOST_VM_INFO64 = 4;
@@ -45,6 +71,11 @@ const VmStats = extern struct {
 
 const SwapUsage = extern struct { total: u64, avail: u64, used: u64, pagesize: u32, encrypted: bool };
 
+comptime {
+    assert(@sizeOf(VmStats) == 152);
+    assert(@sizeOf(SwapUsage) == 32);
+}
+
 pub const Pressure = enum {
     normal,
     elevated,
@@ -67,7 +98,7 @@ pub const Cpu = struct {
     efficiency: usize = 0,
     load: [3]f64 = @splat(0),
 
-    pub fn busy(c: Cpu) f32 {
+    pub fn busy(c: *const Cpu) f32 {
         return c.user + c.system;
     }
 };
@@ -85,11 +116,11 @@ pub const Memory = struct {
     pageins: f32 = 0,
     swapouts: f32 = 0,
 
-    pub fn used(m: Memory) u64 {
+    pub fn used(m: *const Memory) u64 {
         return m.app + m.wired + m.compressed;
     }
 
-    pub fn free(m: Memory) u64 {
+    pub fn free(m: *const Memory) u64 {
         return m.total -| m.used() -| m.cached;
     }
 };
@@ -138,7 +169,8 @@ pub fn sumInterfaces(buf: []const u8) NetBytes {
     const min_len = obytes_at + @sizeOf(u64);
     var out: NetBytes = .{};
     var off: usize = 0;
-    while (off + min_len <= buf.len) {
+    for (0..buf.len / 2 + 1) |_| {
+        if (off + min_len > buf.len) break;
         const msglen = std.mem.readInt(u16, buf[off..][0..2], .little);
         if (msglen == 0) break;
         if (buf[off + type_at] == RTM_IFINFO2 and off + msglen <= buf.len) {
@@ -151,6 +183,19 @@ pub fn sumInterfaces(buf: []const u8) NetBytes {
         off += msglen;
     }
     return out;
+}
+
+fn readNetBytes(buf: []u8) ?NetBytes {
+    const CTL_NET = 4;
+    const PF_ROUTE = 17;
+    const NET_RT_IFLIST2 = 6;
+    const mib = [_]c_int{ CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
+    var len: usize = 0;
+    if (sysctl(&mib, mib.len, null, &len, null, 0) != 0 or len == 0 or len > buf.len) return null;
+    var got = buf.len;
+    if (sysctl(&mib, mib.len, buf.ptr, &got, null, 0) != 0) return null;
+    assert(got <= buf.len);
+    return sumInterfaces(buf[0..got]);
 }
 
 pub const Sample = struct {
@@ -174,12 +219,17 @@ pub const History = struct {
     head: usize = 0,
     len: usize = 0,
 
-    pub fn push(h: *History, s: Sample) void {
-        h.items[(h.head + h.len) % history_len] = s;
+    pub fn push(h: *History, s: *const Sample) void {
+        assert(h.head < history_len);
+        assert(h.len <= history_len);
+        h.items[(h.head + h.len) % history_len] = s.*;
         if (h.len < history_len) h.len += 1 else h.head = (h.head + 1) % history_len;
+        assert(h.len <= history_len);
     }
 
     pub fn get(h: *const History, i: usize) Sample {
+        assert(i < h.len);
+        assert(h.head < history_len);
         return h.items[(h.head + i) % history_len];
     }
 
@@ -192,10 +242,12 @@ pub const History = struct {
         if (t < h.get(0).t - slack) return null;
         var lo: usize = 0;
         var hi: usize = h.len;
-        while (hi - lo > 1) {
+        for (0..16) |_| {
+            if (hi - lo <= 1) break;
             const mid = (lo + hi) / 2;
             if (h.get(mid).t <= t) lo = mid else hi = mid;
         }
+        assert(hi - lo <= 1);
         return h.get(lo);
     }
 
@@ -230,6 +282,97 @@ pub const History = struct {
     }
 };
 
+pub const SysSnapshot = struct {
+    cpu_ticks: [max_cores][3]u64 = @splat(@splat(0)),
+    cpu_count: usize = 0,
+    cpu_busy: u64 = 0,
+    cpu_all: u64 = 0,
+    load: [3]f64 = @splat(0),
+    vm_valid: bool = false,
+    app: u64 = 0,
+    wired: u64 = 0,
+    compressed: u64 = 0,
+    cached: u64 = 0,
+    pageins: u64 = 0,
+    swapouts: u64 = 0,
+    swap_used: u64 = 0,
+    swap_total: u64 = 0,
+    pressure: f32 = 0,
+    level: Pressure = .normal,
+    gpu: iokit.Gpu = .{},
+    disk: iokit.DiskBytes = .{},
+    net: NetBytes = .{},
+    temps: iokit.Temps = .{},
+    power: iokit.Power = .{},
+    thermal: iokit.Thermal = .nominal,
+    disk_free: u64 = 0,
+    disk_total: u64 = 0,
+    awake: [32]iokit.Assertion = undefined,
+    awake_count: usize = 0,
+};
+
+pub fn readSnapshot(home: ?[*:0]const u8, thermo: *iokit.Thermometer) SysSnapshot {
+    var snap: SysSnapshot = .{};
+    var cpus: c_uint = 0;
+    var info: ?[*]c_int = null;
+    var count: c_uint = 0;
+    if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpus, &info, &count) == 0) if (info) |data| {
+        defer _ = vm_deallocate(mach_task_self_, @intFromPtr(data), count * @sizeOf(c_int));
+        const n: usize = @min(cpus, max_cores);
+        snap.cpu_count = n;
+        for (0..n) |i| {
+            const t = data[i * 4 ..][0..4];
+            const u = @as(u64, @as(u32, @bitCast(t[0]))) + @as(u32, @bitCast(t[3]));
+            const sy: u64 = @as(u32, @bitCast(t[1]));
+            const id: u64 = @as(u32, @bitCast(t[2]));
+            snap.cpu_ticks[i] = .{ u, sy, id };
+            snap.cpu_busy += u + sy;
+            snap.cpu_all += u + sy + id;
+        }
+    };
+    _ = getloadavg(&snap.load, 3);
+    var vm: VmStats = undefined;
+    var vcount: c_uint = @sizeOf(VmStats) / @sizeOf(c_int);
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, &vm, &vcount) == 0) {
+        snap.vm_valid = true;
+        const page: u64 = vm_kernel_page_size;
+        snap.app = (@as(u64, vm.internal_page_count) -| vm.purgeable_count) * page;
+        snap.wired = @as(u64, vm.wire_count) * page;
+        snap.compressed = @as(u64, vm.compressor_page_count) * page;
+        snap.cached = (@as(u64, vm.external_page_count) + vm.purgeable_count) * page;
+        snap.pageins = vm.pageins;
+        snap.swapouts = vm.swapouts;
+    }
+    var swap: SwapUsage = undefined;
+    var slen: usize = @sizeOf(SwapUsage);
+    if (sysctlbyname("vm.swapusage", &swap, &slen, null, 0) == 0) {
+        snap.swap_used = swap.used;
+        snap.swap_total = swap.total;
+    }
+    if (sysctlInt("kern.memorystatus_level")) |free| snap.pressure = @floatFromInt(100 - std.math.clamp(free, 0, 100));
+    snap.level = switch (sysctlInt("kern.memorystatus_vm_pressure_level") orelse 1) {
+        4 => .critical,
+        2 => .elevated,
+        else => .normal,
+    };
+    snap.gpu = iokit.gpu();
+    snap.disk = iokit.diskBytes();
+    var net_buf: [64 * 1024]u8 = undefined;
+    snap.net = readNetBytes(&net_buf) orelse netBytes(std.heap.page_allocator);
+    snap.temps = thermo.read();
+    snap.power = iokit.power();
+    snap.thermal = iokit.thermal();
+    snap.awake_count = iokit.assertions(&snap.awake);
+    if (home) |h| {
+        var fs: StatFs = undefined;
+        if (statfs(h, &fs) == 0) {
+            snap.disk_free = fs.bavail * fs.bsize;
+            snap.disk_total = fs.blocks * fs.bsize;
+        }
+    }
+    return snap;
+}
+
 pub const Metrics = struct {
     cpu: Cpu = .{},
     memory: Memory = .{},
@@ -261,37 +404,74 @@ pub const Metrics = struct {
     }
 
     pub fn sample(m: *Metrics, now: f64, power_watts: f32) void {
+        const s = readSnapshot(null, &m.thermometer);
+        m.applySnapshot(&s, now, power_watts);
+    }
+
+    pub fn applySnapshot(m: *Metrics, s: *const SysSnapshot, now: f64, power_watts: f32) void {
         const wall = now - m.prev_t;
         const first = m.samples == 0;
-        m.readCpu(first);
-        m.readMemory(first, wall);
-        m.gpu = iokit.gpu();
-        const d = iokit.diskBytes();
-        if (!first and wall > 0) {
-            m.disk.read = @floatCast(@as(f64, @floatFromInt(d.read -| m.prev_disk.read)) / wall);
-            m.disk.write = @floatCast(@as(f64, @floatFromInt(d.written -| m.prev_disk.written)) / wall);
+        var user: u64 = 0;
+        var sys: u64 = 0;
+        var all: u64 = 0;
+        for (0..s.cpu_count) |i| {
+            const cur = s.cpu_ticks[i];
+            const before = m.prev_ticks[i];
+            const du = cur[0] -| before[0];
+            const ds = cur[1] -| before[1];
+            const di = cur[2] -| before[2];
+            const sum = du + ds + di;
+            if (!first and sum > 0) m.cpu.cores[i] = @floatCast(@as(f64, @floatFromInt(du + ds)) / @as(f64, @floatFromInt(sum)) * 100);
+            user += du;
+            sys += ds;
+            all += sum;
+            m.prev_ticks[i] = cur;
         }
-        m.disk.read_total = d.read;
-        m.disk.written_total = d.written;
-        m.prev_disk = d;
-        var net_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-        const n = netBytes(net_arena.allocator());
-        net_arena.deinit();
-        if (!first and wall > 0) {
-            m.net.in = @floatCast(@as(f64, @floatFromInt(n.in -| m.prev_net.in)) / wall);
-            m.net.out = @floatCast(@as(f64, @floatFromInt(n.out -| m.prev_net.out)) / wall);
+        m.cpu.count = s.cpu_count;
+        if (!first and all > 0) {
+            m.cpu.user = @floatCast(@as(f64, @floatFromInt(user)) / @as(f64, @floatFromInt(all)) * 100);
+            m.cpu.system = @floatCast(@as(f64, @floatFromInt(sys)) / @as(f64, @floatFromInt(all)) * 100);
         }
-        m.net.received = n.in;
-        m.net.sent = n.out;
-        m.prev_net = n;
-        m.temps = m.thermometer.read();
-        m.power = iokit.power();
-        m.thermal = iokit.thermal();
+        m.cpu.load = s.load;
+        if (s.vm_valid) {
+            m.memory.app = s.app;
+            m.memory.wired = s.wired;
+            m.memory.compressed = s.compressed;
+            m.memory.cached = s.cached;
+            if (!first and wall > 0) {
+                m.memory.pageins = @floatCast(@as(f64, @floatFromInt(s.pageins -| m.prev_pageins)) / wall);
+                m.memory.swapouts = @floatCast(@as(f64, @floatFromInt(s.swapouts -| m.prev_swapouts)) / wall);
+            }
+            m.prev_pageins = s.pageins;
+            m.prev_swapouts = s.swapouts;
+        }
+        m.memory.swap_used = s.swap_used;
+        m.memory.swap_total = s.swap_total;
+        m.memory.pressure = s.pressure;
+        m.memory.level = s.level;
+        m.gpu = s.gpu;
+        if (!first and wall > 0) {
+            m.disk.read = @floatCast(@as(f64, @floatFromInt(s.disk.read -| m.prev_disk.read)) / wall);
+            m.disk.write = @floatCast(@as(f64, @floatFromInt(s.disk.written -| m.prev_disk.written)) / wall);
+        }
+        m.disk.read_total = s.disk.read;
+        m.disk.written_total = s.disk.written;
+        m.prev_disk = s.disk;
+        if (!first and wall > 0) {
+            m.net.in = @floatCast(@as(f64, @floatFromInt(s.net.in -| m.prev_net.in)) / wall);
+            m.net.out = @floatCast(@as(f64, @floatFromInt(s.net.out -| m.prev_net.out)) / wall);
+        }
+        m.net.received = s.net.in;
+        m.net.sent = s.net.out;
+        m.prev_net = s.net;
+        m.temps = s.temps;
+        m.power = s.power;
+        m.thermal = s.thermal;
         m.prev_t = now;
         m.samples += 1;
         if (first) return;
         const total: f32 = @floatFromInt(@max(1, m.memory.total));
-        m.history.push(.{
+        m.history.push(&.{
             .t = now,
             .cpu_user = m.cpu.user,
             .cpu_system = m.cpu.system,
@@ -306,73 +486,6 @@ pub const Metrics = struct {
             .net_out = m.net.out,
             .power = power_watts,
         });
-    }
-
-    fn readCpu(m: *Metrics, first: bool) void {
-        var cpus: c_uint = 0;
-        var info: ?[*]c_int = null;
-        var count: c_uint = 0;
-        if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpus, &info, &count) != 0) return;
-        const data = info orelse return;
-        defer _ = vm_deallocate(mach_task_self_, @intFromPtr(data), count * @sizeOf(c_int));
-        const n: usize = @min(cpus, max_cores);
-        var user: u64 = 0;
-        var sys: u64 = 0;
-        var all: u64 = 0;
-        for (0..n) |i| {
-            const t = data[i * 4 ..][0..4];
-            const now: [3]u64 = .{
-                @as(u64, @as(u32, @bitCast(t[0]))) + @as(u32, @bitCast(t[3])),
-                @as(u32, @bitCast(t[1])),
-                @as(u32, @bitCast(t[2])),
-            };
-            const before = m.prev_ticks[i];
-            const du = now[0] -| before[0];
-            const ds = now[1] -| before[1];
-            const di = now[2] -| before[2];
-            const sum = du + ds + di;
-            if (!first and sum > 0) m.cpu.cores[i] = @floatCast(@as(f64, @floatFromInt(du + ds)) / @as(f64, @floatFromInt(sum)) * 100);
-            user += du;
-            sys += ds;
-            all += sum;
-            m.prev_ticks[i] = now;
-        }
-        m.cpu.count = n;
-        if (!first and all > 0) {
-            m.cpu.user = @floatCast(@as(f64, @floatFromInt(user)) / @as(f64, @floatFromInt(all)) * 100);
-            m.cpu.system = @floatCast(@as(f64, @floatFromInt(sys)) / @as(f64, @floatFromInt(all)) * 100);
-        }
-        _ = getloadavg(&m.cpu.load, 3);
-    }
-
-    fn readMemory(m: *Metrics, first: bool, wall: f64) void {
-        var vm: VmStats = undefined;
-        var vcount: c_uint = @sizeOf(VmStats) / @sizeOf(c_int);
-        if (host_statistics64(mach_host_self(), HOST_VM_INFO64, &vm, &vcount) == 0) {
-            const page: u64 = vm_kernel_page_size;
-            m.memory.app = (@as(u64, vm.internal_page_count) -| vm.purgeable_count) * page;
-            m.memory.wired = @as(u64, vm.wire_count) * page;
-            m.memory.compressed = @as(u64, vm.compressor_page_count) * page;
-            m.memory.cached = (@as(u64, vm.external_page_count) + vm.purgeable_count) * page;
-            if (!first and wall > 0) {
-                m.memory.pageins = @floatCast(@as(f64, @floatFromInt(vm.pageins -| m.prev_pageins)) / wall);
-                m.memory.swapouts = @floatCast(@as(f64, @floatFromInt(vm.swapouts -| m.prev_swapouts)) / wall);
-            }
-            m.prev_pageins = vm.pageins;
-            m.prev_swapouts = vm.swapouts;
-        }
-        var swap: SwapUsage = undefined;
-        var len: usize = @sizeOf(SwapUsage);
-        if (sysctlbyname("vm.swapusage", &swap, &len, null, 0) == 0) {
-            m.memory.swap_used = swap.used;
-            m.memory.swap_total = swap.total;
-        }
-        if (sysctlInt("kern.memorystatus_level")) |free| m.memory.pressure = @floatFromInt(100 - std.math.clamp(free, 0, 100));
-        m.memory.level = switch (sysctlInt("kern.memorystatus_vm_pressure_level") orelse 1) {
-            4 => .critical,
-            2 => .elevated,
-            else => .normal,
-        };
     }
 };
 

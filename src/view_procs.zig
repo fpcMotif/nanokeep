@@ -8,6 +8,7 @@ const table = @import("view_table.zig");
 const theme = @import("theme.zig");
 const view = @import("view.zig");
 const App = @import("app.zig").App;
+const assert = std.debug.assert;
 
 const Col = struct { title: []const u8, sort: groups.Sort, w: ?f32, roomy: bool = false };
 
@@ -73,6 +74,8 @@ pub fn page(c: *ui.Context, a: *App) void {
 }
 
 fn row(c: *ui.Context, a: *App, r: groups.Row, i: usize, most: u64) void {
+    assert(r.group < a.table.groups.items.len);
+    assert(i < a.table.rows.items.len);
     const th = c.theme;
     const g = &a.table.groups.items[r.group];
     const p: ?*const procs.Proc = if (r.member) |m| &a.sampler.procs.items[m] else null;

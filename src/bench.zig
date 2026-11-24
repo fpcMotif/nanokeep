@@ -1,5 +1,6 @@
 const std = @import("std");
 const nanoui = @import("nanoui");
+const surface_mod = @import("surface.zig");
 const measure = @import("measure.zig");
 const run = @import("run.zig");
 const App = @import("app.zig").App;
@@ -8,6 +9,7 @@ const sample_interval = @import("app.zig").interval;
 const objc = nanoui.objc;
 const start = @import("main.zig").start;
 const seconds = @import("main.zig").seconds;
+const assert = std.debug.assert;
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn getpid() c_int;
@@ -35,21 +37,24 @@ const budgets = [_]measure.Budget{
     .{ .name = "scroll_cpu_p50_ms", .budget = 0.45, .target = 0.28 },
     .{ .name = "scroll_cpu_p95_ms", .budget = 1.8, .target = 0.28 },
     .{ .name = "hover_rebuilds", .budget = 0, .target = 0 },
+    .{ .name = "hover_stale_px", .budget = 0, .target = 0 },
+    .{ .name = "scroll_stale_px", .budget = 0, .target = 0 },
+    .{ .name = "page_switch_stale_px", .budget = 0, .target = 0 },
     .{ .name = "sample_p50_ms", .budget = 6, .target = 1.36 },
     .{ .name = "sample_p95_ms", .budget = 8, .target = 1.65 },
     .{ .name = "sample_main_p50_ms", .budget = 4, .target = 1 },
     .{ .name = "sample_main_p95_ms", .budget = 6, .target = 1.5 },
     .{ .name = "keystroke_p50_ms", .budget = 0.5, .target = 0.01 },
     .{ .name = "keystroke_p95_ms", .budget = 1, .target = 0.05 },
-    .{ .name = "idle_mb", .budget = 70, .target = 40 },
-    .{ .name = "idle_mean_mb", .budget = 140, .target = 40 },
+    .{ .name = "idle_mb", .budget = 30, .target = 25 },
+    .{ .name = "idle_mean_mb", .budget = 30, .target = 25 },
     .{ .name = "scan_ms", .budget = 100, .target = 40 },
-    .{ .name = "scan_peak_mb", .budget = 303, .target = 60 },
+    .{ .name = "scan_peak_mb", .budget = 86, .target = 50 },
     .{ .name = "repeat_scan_ms", .budget = 25, .target = 1.4 },
-    .{ .name = "hidden_mb", .budget = 55, .target = 20 },
+    .{ .name = "hidden_mb", .budget = 25, .target = 15 },
     .{ .name = "show_ms", .budget = 375, .target = 2.9 },
     .{ .name = "cycle_growth_mb", .budget = 3, .target = 2 },
-    .{ .name = "peak_mb", .budget = 327, .target = 60 },
+    .{ .name = "peak_mb", .budget = 86, .target = 55 },
     .{ .name = "leaks", .budget = 0, .target = 0 },
 };
 
@@ -59,6 +64,8 @@ const deep_levels = 400;
 const occlusion_visible = 2;
 const assertion_on = 255;
 const can_join_all_spaces = 1;
+const max_pump_steps: u32 = 1 << 20;
+const max_frame_attempts: u32 = 1024;
 
 extern "c" fn clock_gettime_nsec_np(clock: c_int) u64;
 const CLOCK_THREAD_CPUTIME_ID = 16;
@@ -94,24 +101,30 @@ fn occluded(err: anyerror) anyerror {
 
 fn pump(secs: f64) void {
     const end = seconds() + secs;
-    while (seconds() < end) pumpOnce(@min(0.05, end - seconds()));
+    for (0..max_pump_steps) |_| {
+        const now = seconds();
+        if (now >= end) break;
+        pumpOnce(@min(0.05, end - now));
+    }
 }
 
 const Bench = struct {
     gpa: std.mem.Allocator,
     a: *App,
-    window: *nanoui.Window,
+    window: *surface_mod.Window,
     metrics: std.ArrayList(measure.Metric) = .empty,
 
-    fn surface(b: *Bench) @TypeOf(b.window.surface.?) {
+    fn surface(b: *Bench) *surface_mod.Surface {
         return b.window.surface.?;
     }
 
     fn put(b: *Bench, name: []const u8, value: f64) !void {
+        assert(name.len > 0);
         try b.metrics.append(b.gpa, .{ .name = name, .value = value });
     }
 
     fn putStats(b: *Bench, comptime name: []const u8, samples: []f64) !void {
+        assert(samples.len > 0);
         const s = measure.Stats.of(samples);
         try b.put(name ++ "_p50_ms", s.p50);
         try b.put(name ++ "_p95_ms", s.p95);
@@ -127,9 +140,10 @@ const Bench = struct {
         const begin = seconds();
         const end = begin + sample_interval + 0.5;
         var last = begin;
-        while (last < end) {
+        for (0..max_pump_steps) |_| {
+            if (last >= end) break;
             const now = measure.footprint().now;
-            if (b.surface().renderer.queue == null) floor = @min(floor orelse now, now);
+            if (b.surface().resting) floor = @min(floor orelse now, now);
             pumpOnce(0.01);
             const t = seconds();
             weighted += @as(f64, @floatFromInt(now)) * (t - last);
@@ -146,7 +160,7 @@ const Bench = struct {
 
     fn timedFrame(b: *Bench) !Timed {
         const covered = seconds();
-        while (true) {
+        for (0..max_frame_attempts) |_| {
             const t = seconds();
             const cpu = threadCpu();
             b.surface().frame();
@@ -156,6 +170,7 @@ const Bench = struct {
             if (seconds() - covered > 30) return occluded(error.WindowOccluded);
             pump(0.2);
         }
+        return occluded(error.WindowOccluded);
     }
 
     fn putFrames(b: *Bench, comptime name: []const u8, frames: []Timed) !void {
@@ -183,7 +198,7 @@ const Bench = struct {
     fn hovers(b: *Bench) !void {
         b.a.page = .processes;
         _ = try b.timedFrame();
-        const ctx = &b.surface().ctx;
+        const ctx = b.surface().ctx();
         var frames: [2 * 70]Timed = undefined;
         for (&frames, 0..) |*f, i| {
             const row: f32 = @floatFromInt(i % 70);
@@ -197,7 +212,7 @@ const Bench = struct {
     fn scrolls(b: *Bench) !void {
         b.a.page = .processes;
         _ = try b.timedFrame();
-        const ctx = &b.surface().ctx;
+        const ctx = b.surface().ctx();
         ctx.input.mouse = .{ .x = 640, .y = 420 };
         ctx.updateHot();
         var frames: [60]Timed = undefined;
@@ -221,7 +236,7 @@ const Bench = struct {
             s.* = ms(t);
             b.a.sampler.reading.read(b.a.sampler.count_threads);
             const applied = seconds();
-            b.a.finishSample(b.a.sampler.reading.items.items, applied);
+            b.a.finishSample(&b.a.sampler.reading, applied);
             m.* = ms(applied);
         }
         try b.putStats("sample", &times);
@@ -231,10 +246,11 @@ const Bench = struct {
     fn keystrokes(b: *Bench) !void {
         const typed = "actvity monitr";
         const waited = seconds();
-        while (!b.a.inventory.loaded) {
+        for (0..max_pump_steps) |_| {
+            if (b.a.inventory.loaded) break;
             if (seconds() - waited > 30) return error.InventoryNotLoaded;
             pumpOnce(0.01);
-        }
+        } else return error.InventoryNotLoaded;
         var times: [5 * typed.len]f64 = undefined;
         for (&times, 0..) |*s, k| {
             const q = typed[0 .. k % typed.len + 1];
@@ -254,10 +270,11 @@ const Bench = struct {
         b.a.page = .cleanup;
         const t = seconds();
         b.a.cleaner.scan();
-        while (b.a.cleaner.job != null) {
+        for (0..max_pump_steps) |_| {
+            if (b.a.cleaner.job == null) break;
             if (seconds() - t > 300) return error.ScanTimedOut;
             pumpOnce(0.001);
-        }
+        } else return error.ScanTimedOut;
         if (!b.a.cleaner.scanned) return error.ScanIncomplete;
         return ms(t);
     }
@@ -268,10 +285,11 @@ const Bench = struct {
         b.surface().frame();
         if (!b.surface().pending) return error.FrameDrawnWhileHidden;
         try b.put("hidden_mb", mb(measure.footprint().now));
-        const before = b.surface().ctx.frame;
+        const before = b.surface().ctx().frame;
         const t = seconds();
         b.window.focus();
-        while (b.surface().ctx.frame == before) {
+        for (0..max_pump_steps) |_| {
+            if (b.surface().ctx().frame != before) break;
             if (seconds() - t > 5) {
                 std.debug.print("no frame 5 s after show: occlusion visible={} pending={} ordered in={}\n", .{ b.visible(), b.surface().pending, b.window.isVisible() });
                 return b.put("show_ms", std.math.inf(f64));
@@ -299,6 +317,46 @@ const Bench = struct {
         defer out.deinit(b.gpa);
         const count = measure.parseLeaks(out.out);
         try b.put("leaks", if (count) |c| @floatFromInt(c) else std.math.inf(f64));
+    }
+
+    fn runSuite(b: *Bench) !void {
+        const shown = seconds();
+        for (0..max_pump_steps) |_| {
+            if (b.visible()) break;
+            if (seconds() - shown > 10) return occluded(error.WindowNotVisible);
+            pumpOnce(0.05);
+        } else return occluded(error.WindowNotVisible);
+        pump(1);
+        try b.pageSwitches();
+        try b.put("page_switch_stale_px", @floatFromInt(try b.surface().stalePixels()));
+        b.a.page = .processes;
+        _ = try b.timedFrame();
+        const rebuilt = b.a.rebuilds;
+        const sampled = b.a.sampler.samples;
+        const inventoried = b.a.apps_version;
+        try b.hovers();
+        try b.put("hover_stale_px", @floatFromInt(try b.surface().stalePixels()));
+        try b.scrolls();
+        try b.put("scroll_stale_px", @floatFromInt(try b.surface().stalePixels()));
+        const explained = (b.a.sampler.samples - sampled) + (b.a.apps_version - inventoried);
+        try b.put("hover_rebuilds", @floatFromInt((b.a.rebuilds - rebuilt) -| explained));
+        try b.sampling();
+        try b.keystrokes();
+        const idle_before = try b.idle();
+        try b.put("idle_mb", mb(idle_before.floor));
+        try b.put("idle_mean_mb", idle_before.mean / (1 << 20));
+
+        measure.resetPeak();
+        try b.put("scan_ms", try b.scan());
+        try b.put("scan_peak_mb", mb(measure.footprint().interval_peak));
+        try b.put("repeat_scan_ms", try b.scan());
+        b.a.page = .overview;
+
+        for (0..cycles) |_| try b.cycle();
+        try b.put("cycle_growth_mb", mb((try b.idle()).floor) - mb(idle_before.floor));
+        try b.hideAndShow();
+        try b.put("peak_mb", mb(measure.footprint().peak));
+        try b.leaks();
     }
 };
 
@@ -333,14 +391,21 @@ fn writeJson(gpa: std.mem.Allocator, metrics: []const measure.Metric) ![]u8 {
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const home: [:0]const u8 = if (getenv("HOME")) |h| std.mem.span(h) else "/";
+    assert(home.len > 0);
     const user_apps = try std.fmt.allocPrint(gpa, "{s}/Applications", .{home});
     defer gpa.free(user_apps);
+
     const app_dirs = [_][]const u8{ "/Applications", user_apps };
     const app = try nanoui.App.create(init, .{ .name = "nanokeep-bench" });
     defer app.destroy();
-    var a: App = .init(gpa, home, "", &app_dirs);
+
+    const a = try gpa.create(App);
+    defer gpa.destroy(a);
+    a.initInPlace(gpa, home, "", &app_dirs);
     defer a.deinit();
-    const window = try start(&a, app);
+
+    const window = try start(a, app);
+    defer window.destroy();
     const cold = measure.sinceStart();
     // A sleeping display occludes every window, and nanokeep then draws nothing.
     var woke: u32 = 0;
@@ -354,13 +419,14 @@ pub fn main(init: std.process.Init) !void {
     }
     defer _ = IOPMAssertionRelease(woke);
     defer _ = IOPMAssertionRelease(awake);
+
     window.setAlwaysOnTop(true);
     // Shown again after hiding, the window must land on the Space in front, not the one it left.
     objc.msg(void, window.nswindow, "setCollectionBehavior:", .{@as(objc.NSUInteger, can_join_all_spaces)});
     objc.msg(void, app.nsapp, "finishLaunching", .{});
     objc.msg(void, app.nsapp, "activateIgnoringOtherApps:", .{objc.YES});
 
-    var b: Bench = .{ .gpa = gpa, .a = &a, .window = window };
+    var b: Bench = .{ .gpa = gpa, .a = a, .window = window };
     defer b.metrics.deinit(gpa);
     try b.put("cold_start_ms", cold);
 
@@ -369,51 +435,26 @@ pub fn main(init: std.process.Init) !void {
     const root = try std.fmt.allocPrint(gpa, "{s}/nanokeep-bench-{d}", .{ tmp, getpid() });
     defer gpa.free(root);
     defer removeFixture(root);
+
     try makeFixture(root);
     const fixture_home = try std.fmt.allocPrint(gpa, "{s}/home", .{root});
     defer gpa.free(fixture_home);
     const fixture_tmp = try std.fmt.allocPrint(gpa, "{s}/tmp", .{root});
     defer gpa.free(fixture_tmp);
+
     a.cleaner.deinit();
     a.cleaner = .init(gpa, fixture_home, fixture_tmp);
     a.listen();
 
-    const shown = seconds();
-    while (!b.visible()) {
-        if (seconds() - shown > 10) return occluded(error.WindowNotVisible);
-        pumpOnce(0.05);
-    }
-    pump(1);
-    try b.pageSwitches();
-    a.page = .processes;
-    _ = try b.timedFrame();
-    const rebuilt = a.rebuilds;
-    const sampled = a.sampler.samples;
-    const inventoried = a.apps_version;
-    try b.hovers();
-    try b.scrolls();
-    const explained = (a.sampler.samples - sampled) + (a.apps_version - inventoried);
-    try b.put("hover_rebuilds", @floatFromInt((a.rebuilds - rebuilt) -| explained));
-    try b.sampling();
-    try b.keystrokes();
-    const idle = try b.idle();
-    try b.put("idle_mb", mb(idle.floor));
-    try b.put("idle_mean_mb", idle.mean / (1 << 20));
+    try b.runSuite();
+    try finishBench(init, gpa, b.metrics.items);
+}
 
-    measure.resetPeak();
-    try b.put("scan_ms", try b.scan());
-    try b.put("scan_peak_mb", mb(measure.footprint().interval_peak));
-    try b.put("repeat_scan_ms", try b.scan());
-    a.page = .overview;
-
-    for (0..cycles) |_| try b.cycle();
-    try b.put("cycle_growth_mb", mb((try b.idle()).floor) - mb(idle.floor));
-    try b.hideAndShow();
-    try b.put("peak_mb", mb(measure.footprint().peak));
-    try b.leaks();
-
-    const json = try writeJson(gpa, b.metrics.items);
+fn finishBench(init: std.process.Init, gpa: std.mem.Allocator, metrics: []const measure.Metric) !void {
+    assert(metrics.len > 0);
+    const json = try writeJson(gpa, metrics);
     defer gpa.free(json);
+
     std.debug.print("{s}", .{json});
     for (try init.minimal.args.toSlice(init.arena.allocator())) |arg| {
         if (!std.mem.startsWith(u8, arg, "--out=")) continue;
@@ -423,7 +464,7 @@ pub fn main(init: std.process.Init) !void {
         _ = fclose(f);
     }
     var failed = false;
-    for (b.metrics.items) |m| {
+    for (metrics) |m| {
         const v = measure.judge(m, &budgets);
         if (v.ok()) continue;
         failed = true;

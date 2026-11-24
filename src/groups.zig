@@ -4,6 +4,7 @@ const fuzzy = @import("fuzzy.zig");
 const usage = @import("usage.zig");
 const appName = @import("apps.zig").appName;
 const Proc = procs.Proc;
+const assert = std.debug.assert;
 
 pub const Show = enum { all, apps, mine, system };
 
@@ -43,7 +44,7 @@ pub fn keyOf(p: *const Proc) u64 {
     return std.hash.Wyhash.hash(0, if (p.bundle.len > 0) p.bundle else p.name);
 }
 
-fn shown(p: *const Proc, o: Options) bool {
+fn shown(p: *const Proc, o: *const Options) bool {
     return switch (o.show) {
         .all => true,
         .apps => p.bundle.len > 0,
@@ -53,6 +54,7 @@ fn shown(p: *const Proc, o: Options) bool {
 }
 
 fn match(p: *const Proc, query: []const u8) ?i32 {
+    assert(query.len > 0);
     const by_name = fuzzy.score(query, p.name);
     const by_app = if (p.bundle.len > 0) fuzzy.score(query, appName(p.bundle)) else null;
     if (by_name == null) return by_app;
@@ -82,12 +84,14 @@ pub const Table = struct {
         t.members.clearRetainingCapacity();
         t.rows.clearRetainingCapacity();
         t.shown = 0;
+
         var picked: std.ArrayList(u32) = .empty;
         defer picked.deinit(t.gpa);
+
         try t.ranks.resize(t.gpa, items.len);
         try t.keys.resize(t.gpa, items.len);
         for (items, 0..) |*p, i| {
-            if (!shown(p, o)) continue;
+            if (!shown(p, &o)) continue;
             t.ranks.items[i] = 0;
             if (o.query.len > 0) t.ranks.items[i] = match(p, o.query) orelse continue;
             t.keys.items[i] = keyOf(p);
@@ -95,18 +99,19 @@ pub const Table = struct {
             try picked.append(t.gpa, @intCast(i));
         }
         t.shown = picked.items.len;
+        assert(t.shown <= items.len);
         const Ctx = struct {
             items: []const Proc,
             keys: []const u64,
-            o: Options,
+            sort: Sort,
             fn lt(c: @This(), a: u32, b: u32) bool {
                 const ka = c.keys[a];
                 const kb = c.keys[b];
                 if (ka != kb) return ka < kb;
-                return before(c.items[a].cpu, c.items[a].memory, c.items[b].cpu, c.items[b].memory, c.o);
+                return before(c.items[a].cpu, c.items[a].memory, c.items[b].cpu, c.items[b].memory, c.sort);
             }
         };
-        std.mem.sort(u32, picked.items, Ctx{ .items = items, .keys = t.keys.items, .o = o }, Ctx.lt);
+        std.mem.sort(u32, picked.items, Ctx{ .items = items, .keys = t.keys.items, .sort = o.sort }, Ctx.lt);
         for (picked.items) |i| {
             const p = &items[i];
             const k = t.keys.items[i];
@@ -140,7 +145,12 @@ pub const Table = struct {
             };
         };
         std.mem.sort(Group, t.groups.items, o, groupLess);
-        for (t.groups.items, 0..) |g, gi| {
+        try t.buildRows(expanded);
+        assert(t.rows.items.len >= t.groups.items.len);
+    }
+
+    fn buildRows(t: *Table, expanded: *const std.AutoHashMapUnmanaged(u64, void)) !void {
+        for (t.groups.items, 0..) |*g, gi| {
             try t.rows.append(t.gpa, .{ .group = @intCast(gi) });
             if (g.count < 2 or !expanded.contains(g.key)) continue;
             for (t.members.items[g.first .. g.first + g.count]) |m| try t.rows.append(t.gpa, .{ .group = @intCast(gi), .member = m });
@@ -153,12 +163,16 @@ pub const Table = struct {
     }
 
     pub fn pidsOf(t: *const Table, g: *const Group, items: []const Proc, out: *std.ArrayList(i32)) !void {
-        for (t.members.items[g.first .. g.first + g.count]) |m| try out.append(t.gpa, items[m].pid);
+        assert(g.first + g.count <= t.members.items.len);
+        for (t.members.items[g.first .. g.first + g.count]) |m| {
+            assert(m < items.len);
+            try out.append(t.gpa, items[m].pid);
+        }
     }
 };
 
-fn before(cpu_a: f32, mem_a: u64, cpu_b: f32, mem_b: u64, o: Options) bool {
-    if (o.sort == .cpu and cpu_a != cpu_b) return cpu_a > cpu_b;
+fn before(cpu_a: f32, mem_a: u64, cpu_b: f32, mem_b: u64, sort: Sort) bool {
+    if (sort == .cpu and cpu_a != cpu_b) return cpu_a > cpu_b;
     return mem_a > mem_b;
 }
 

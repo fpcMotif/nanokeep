@@ -2,8 +2,8 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const metrics = @import("metrics.zig");
 const iokit = @import("iokit.zig");
-const run = @import("run.zig");
 const objc = nanoui.objc;
+const assert = std.debug.assert;
 
 extern "c" fn sysctlbyname(name: [*:0]const u8, old: ?*anyopaque, oldlen: ?*usize, new: ?*const anyopaque, newlen: usize) c_int;
 extern "c" fn CGGetActiveDisplayList(max: u32, ids: [*]u32, count: *u32) i32;
@@ -35,6 +35,10 @@ const StatFs = extern struct {
     reserved: [7]u32,
 };
 
+comptime {
+    assert(@sizeOf(StatFs) == 2168);
+}
+
 pub const Display = struct { width: usize, height: usize, scale: usize, main: bool };
 
 pub const Notify = struct { ctx: *anyopaque, func: *const fn (*anyopaque) void };
@@ -45,12 +49,14 @@ fn Text(comptime n: usize) type {
         len: usize = 0,
 
         pub fn get(t: *const @This()) []const u8 {
+            assert(t.len <= n);
             return t.buf[0..t.len];
         }
 
         pub fn set(t: *@This(), s: []const u8) void {
             t.len = @min(s.len, n);
             @memcpy(t.buf[0..t.len], s[0..t.len]);
+            assert(t.len <= n);
         }
     };
 }
@@ -135,50 +141,29 @@ pub const Machine = struct {
     }
 
     pub fn lookUpName(m: *Machine) void {
-        if (m.thread != null) return;
-        m.thread = std.Thread.spawn(.{}, askProfiler, .{m}) catch null;
+        var b: [64]u8 = undefined;
+        const got = iokit.productName(&b);
+        if (got.len > 0) m.name.set(got);
     }
 
-    pub fn deinit(m: *Machine) void {
-        if (m.thread) |t| t.join();
-        m.thread = null;
-    }
-
-    fn askProfiler(m: *Machine) void {
-        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-        const Done = struct {
-            m: *Machine,
-            name: []const u8,
-            arena: std.heap.ArenaAllocator,
-            fn apply(ctx: ?*anyopaque) callconv(.c) void {
-                const d: *@This() = @ptrCast(@alignCast(ctx));
-                d.m.name.set(d.name);
-                if (d.m.on_change) |n| n.func(n.ctx);
-                var owner = d.arena;
-                owner.deinit();
-            }
-        };
-        const ok = found: {
-            const out = run.capture(arena.allocator(), &.{ "/usr/sbin/system_profiler", "SPHardwareDataType", "-json" }) catch break :found false;
-            const name = jsonField(out.out, "machine_name") orelse break :found false;
-            const d = arena.allocator().create(Done) catch break :found false;
-            d.* = .{ .m = m, .name = name, .arena = arena };
-            objc.dispatchMain(d, Done.apply);
-            break :found true;
-        };
-        if (!ok) arena.deinit();
-    }
+    pub fn deinit(_: *Machine) void {}
 };
 
 pub fn jsonField(json: []const u8, key: []const u8) ?[]const u8 {
+    assert(key.len > 0);
     var at: usize = 0;
-    while (std.mem.indexOfPos(u8, json, at, key)) |i| {
+    for (0..json.len + 1) |_| {
+        const i = std.mem.indexOfPos(u8, json, at, key) orelse break;
         at = i + key.len;
         if (i == 0 or json[i - 1] != '"' or at >= json.len or json[at] != '"') continue;
         var j = at + 1;
-        while (j < json.len and (json[j] == ' ' or json[j] == ':' or json[j] == '\t')) j += 1;
+        for (0..json.len) |_| {
+            if (j >= json.len or (json[j] != ' ' and json[j] != ':' and json[j] != '\t')) break;
+            j += 1;
+        }
         if (j >= json.len or json[j] != '"') return null;
         const end = std.mem.indexOfScalarPos(u8, json, j + 1, '"') orelse return null;
+        assert(end > j);
         return json[j + 1 .. end];
     }
     return null;

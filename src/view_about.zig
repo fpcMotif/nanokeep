@@ -5,12 +5,17 @@ const procs = @import("procs.zig");
 const card = @import("view_card.zig");
 const view = @import("view.zig");
 const App = @import("app.zig").App;
+const assert = std.debug.assert;
 
 extern "c" fn time(t: ?*i64) i64;
 extern "c" fn localtime_r(t: *const i64, out: *Tm) ?*Tm;
 extern "c" fn strftime(buf: [*]u8, max: usize, fmt: [*:0]const u8, tm: *const Tm) usize;
 
 const Tm = extern struct { sec: c_int, min: c_int, hour: c_int, mday: c_int, mon: c_int, year: c_int, wday: c_int, yday: c_int, isdst: c_int, gmtoff: c_long, zone: ?[*:0]const u8 };
+
+comptime {
+    assert(@sizeOf(Tm) == 56);
+}
 
 pub fn symbolFor(name: []const u8) []const u8 {
     if (std.mem.startsWith(u8, name, "MacBook")) return "laptopcomputer";
@@ -37,7 +42,6 @@ fn chip(c: *ui.Context, icon: []const u8, title: []const u8, detail: []const u8)
 
 pub fn page(c: *ui.Context, a: *App) void {
     const mc = &a.machine;
-    const th = c.theme;
     const up = view.uptime(c, time(null) - mc.boot);
     {
         const h = @import("view.zig").header(c, "About This Mac", mc.name.get());
@@ -46,58 +50,71 @@ pub fn page(c: *ui.Context, a: *App) void {
     }
     const body = ui.div(c).column().wFull().grow().scrollY().px(20).pb(20).gap(14);
     defer body.end();
+    aboutHero(c, a, up);
+    aboutHardwareAndSoftware(c, a, up);
+    aboutDisplaysAndStorage(c, a);
+}
+
+fn aboutHero(c: *ui.Context, a: *App, up: []const u8) void {
+    const mc = &a.machine;
+    const th = c.theme;
+    const hero = @import("theme.zig").surface(c, ui.div(c).row().wFull().px(28).py(24).gap(24).itemsCenter(), @import("theme.zig").radius.hero);
+    defer hero.end();
     {
-        const hero = @import("theme.zig").surface(c, ui.div(c).row().wFull().px(28).py(24).gap(24).itemsCenter(), @import("theme.zig").radius.hero);
-        defer hero.end();
+        const pic = ui.div(c).row().w(104).h(104).center().rounded(24).bg(th.text.alpha(0.045));
+        defer pic.end();
+        ui.icon(c, symbolFor(mc.name.get()), .{ .size = 54, .color = th.text.alpha(0.78) });
+    }
+    const t = ui.div(c).column().gap(4);
+    defer t.end();
+    ui.text(c, mc.name.get(), .{ .size = 26, .weight = .bold });
+    ui.text(c, c.print("{s} · {s} · {d}-core CPU · {d}-core GPU", .{ mc.chip.get(), installed(c, mc.memory), mc.cores, mc.gpu_cores }), .{ .size = 13.5, .color = th.muted });
+    const chips = ui.div(c).row().gap(8).pt(10);
+    defer chips.end();
+    chip(c, "apple.logo", c.print("macOS {s}", .{mc.os.get()}), c.print("{s}", .{mc.build.get()}));
+    chip(c, "clock", "Up", up);
+}
+
+fn aboutHardwareAndSoftware(c: *ui.Context, a: *App, up: []const u8) void {
+    const mc = &a.machine;
+    const r = card.pair(c);
+    defer r.end();
+    {
+        const box = card.half(c);
+        defer box.end();
         {
-            const pic = ui.div(c).row().w(104).h(104).center().rounded(24).bg(th.text.alpha(0.045));
-            defer pic.end();
-            ui.icon(c, symbolFor(mc.name.get()), .{ .size = 54, .color = th.text.alpha(0.78) });
+            const h = card.head(c, "cpu", card.cpu_tint, "Hardware");
+            h.end();
         }
-        const t = ui.div(c).column().gap(4);
-        defer t.end();
-        ui.text(c, mc.name.get(), .{ .size = 26, .weight = .bold });
-        ui.text(c, c.print("{s} · {s} · {d}-core CPU · {d}-core GPU", .{ mc.chip.get(), installed(c, mc.memory), mc.cores, mc.gpu_cores }), .{ .size = 13.5, .color = th.muted });
-        const chips = ui.div(c).row().gap(8).pt(10);
-        defer chips.end();
-        chip(c, "apple.logo", c.print("macOS {s}", .{mc.os.get()}), c.print("{s}", .{mc.build.get()}));
-        chip(c, "clock", "Up", up);
+        card.kv(c, "Model", mc.name.get());
+        card.kv(c, "Model identifier", mc.model.get());
+        card.kv(c, "Chip", mc.chip.get());
+        card.kv(c, "CPU cores", if (mc.performance > 0) c.print("{d} ({d} Performance, {d} Efficiency)", .{ mc.cores, mc.performance, mc.efficiency }) else c.print("{d}", .{mc.cores}));
+        card.kv(c, "GPU cores", c.print("{d}", .{mc.gpu_cores}));
+        card.kv(c, "Memory", installed(c, mc.memory));
+        card.kv(c, "Architecture", if (mc.arm) "Apple silicon" else "Intel");
+        serial(c, a);
     }
     {
-        const r = card.pair(c);
-        defer r.end();
+        const box = card.half(c);
+        defer box.end();
         {
-            const box = card.half(c);
-            defer box.end();
-            {
-                const h = card.head(c, "cpu", card.cpu_tint, "Hardware");
-                h.end();
-            }
-            card.kv(c, "Model", mc.name.get());
-            card.kv(c, "Model identifier", mc.model.get());
-            card.kv(c, "Chip", mc.chip.get());
-            card.kv(c, "CPU cores", if (mc.performance > 0) c.print("{d} ({d} Performance, {d} Efficiency)", .{ mc.cores, mc.performance, mc.efficiency }) else c.print("{d}", .{mc.cores}));
-            card.kv(c, "GPU cores", c.print("{d}", .{mc.gpu_cores}));
-            card.kv(c, "Memory", installed(c, mc.memory));
-            card.kv(c, "Architecture", if (mc.arm) "Apple silicon" else "Intel");
-            serial(c, a);
+            const h = card.head(c, "apple.logo", card.about_tint, "Software");
+            h.end();
         }
-        {
-            const box = card.half(c);
-            defer box.end();
-            {
-                const h = card.head(c, "apple.logo", card.about_tint, "Software");
-                h.end();
-            }
-            card.kv(c, "System", c.print("macOS {s}", .{mc.os.get()}));
-            card.kv(c, "Build", mc.build.get());
-            card.kv(c, "Kernel", c.print("Darwin {s}", .{mc.kernel.get()}));
-            card.kv(c, "Computer name", mc.host.get());
-            card.kv(c, "Started", started(c, mc.boot));
-            card.kv(c, "Uptime", up);
-            card.kv(c, "Processes", c.print("{d}", .{a.sampler.procs.items.len}));
-        }
+        card.kv(c, "System", c.print("macOS {s}", .{mc.os.get()}));
+        card.kv(c, "Build", mc.build.get());
+        card.kv(c, "Kernel", c.print("Darwin {s}", .{mc.kernel.get()}));
+        card.kv(c, "Computer name", mc.host.get());
+        card.kv(c, "Started", started(c, mc.boot));
+        card.kv(c, "Uptime", up);
+        card.kv(c, "Processes", c.print("{d}", .{a.sampler.procs.items.len}));
     }
+}
+
+fn aboutDisplaysAndStorage(c: *ui.Context, a: *App) void {
+    const mc = &a.machine;
+    assert(mc.display_count <= mc.displays.len);
     const r = card.pair(c);
     defer r.end();
     {

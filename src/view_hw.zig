@@ -7,6 +7,7 @@ const card = @import("view_card.zig");
 const theme = @import("theme.zig");
 const view = @import("view.zig");
 const App = @import("app.zig").App;
+const assert = std.debug.assert;
 
 extern "c" fn time(t: ?*i64) i64;
 
@@ -14,31 +15,31 @@ fn body(c: *ui.Context) ui.Div {
     return ui.div(c).column().wFull().grow().scrollY().px(20).pb(20).gap(14);
 }
 
-fn user(s: metrics.Sample) f32 {
+fn user(s: *const metrics.Sample) f32 {
     return s.cpu_user;
 }
-fn system(s: metrics.Sample) f32 {
+fn system(s: *const metrics.Sample) f32 {
     return s.cpu_system;
 }
-fn wired(s: metrics.Sample) f32 {
+fn wired(s: *const metrics.Sample) f32 {
     return s.mem_wired;
 }
-fn compressed(s: metrics.Sample) f32 {
+fn compressed(s: *const metrics.Sample) f32 {
     return s.mem_compressed;
 }
-fn appMem(s: metrics.Sample) f32 {
+fn appMem(s: *const metrics.Sample) f32 {
     return s.mem_app;
 }
-fn gpu(s: metrics.Sample) f32 {
+fn gpu(s: *const metrics.Sample) f32 {
     return s.gpu;
 }
-fn read(s: metrics.Sample) f32 {
+fn read(s: *const metrics.Sample) f32 {
     return s.disk_read;
 }
-fn write(s: metrics.Sample) f32 {
+fn write(s: *const metrics.Sample) f32 {
     return s.disk_write;
 }
-fn power(s: metrics.Sample) f32 {
+fn power(s: *const metrics.Sample) f32 {
     return s.power;
 }
 
@@ -227,76 +228,12 @@ pub fn memoryByType(c: *ui.Context, a: *App) void {
 
 pub fn memoryPage(c: *ui.Context, a: *App) void {
     const m = &a.metrics.memory;
-    var b: [3][32]u8 = undefined;
-    card.pageHeader(c, a, "Memory", c.print("{s} unified memory", .{procs.bytes(&b[0], m.total)}), true);
+    var b: [32]u8 = undefined;
+    card.pageHeader(c, a, "Memory", c.print("{s} unified memory", .{procs.bytes(&b, m.total)}), true);
     const page = body(c);
     defer page.end();
-    {
-        const box = card.card(c);
-        defer box.end();
-        {
-            const h = card.head(c, "memorychip", card.memory_tint, "Memory");
-            defer h.end();
-            card.legend(c, card.app_color, "App");
-            card.legend(c, card.compressed_color, "Compressed");
-            card.legend(c, card.wired_color, "Wired");
-            if (m.level != .normal) card.tag(c, m.level.title(), pressureColor(c, m.level));
-        }
-        {
-            const r = ui.div(c).row().wFull().gap(16).itemsStart();
-            defer r.end();
-            {
-                const l = ui.div(c).column().w(150);
-                defer l.end();
-                const used = view.size(c, m.used());
-                const sp = std.mem.indexOfScalar(u8, used, ' ') orelse used.len;
-                card.big(c, c.print("In use of {s}", .{procs.bytes(&b[2], m.total)}), used[0..sp], if (sp < used.len) used[sp + 1 ..] else "");
-            }
-            card.stat(c, "App", view.size(c, m.app), "");
-            card.stat(c, "Wired", view.size(c, m.wired), "");
-            card.stat(c, "Compressed", view.size(c, m.compressed), "");
-            card.stat(c, "Cached", c.print("{s}", .{procs.bytes(&b[0], m.cached)}), "");
-        }
-        const slices = memorySlices(c, m);
-        card.stacked(c, &slices, 7);
-        card.chart(c, a, "mem-chart", card.memory_tint, &memory_series, .{ .rows = 16, .max = 1 });
-    }
-    {
-        const r = card.pair(c);
-        defer r.end();
-        memoryByType(c, a);
-        {
-            const box = card.half(c);
-            defer box.end();
-            {
-                const h = card.head(c, "gauge.with.dots.needle.33percent", .yellow, "Pressure");
-                defer h.end();
-                if (m.level != .normal) card.tag(c, m.level.title(), pressureColor(c, m.level));
-            }
-            {
-                const ring = ui.div(c).row().wFull().justifyCenter();
-                defer ring.end();
-                const color = pressureColor(c, m.level);
-                card.donut(c, 104, &.{ .{ .color = color, .value = m.pressure }, .{ .color = color.alpha(0.2), .value = 100 - m.pressure } }, c.print("{d:.0}%", .{m.pressure}), "pressure");
-            }
-            card.kv(c, "Page-ins", c.print("{d:.0} /s", .{m.pageins}));
-            card.kv(c, "Swap-outs", c.print("{d:.0} /s", .{m.swapouts}));
-        }
-        {
-            const box = card.half(c);
-            defer box.end();
-            {
-                const h = card.head(c, "externaldrive", card.compressed_color, "Swap");
-                h.end();
-            }
-            const used = view.size(c, m.swap_used);
-            const sp = std.mem.indexOfScalar(u8, used, ' ') orelse used.len;
-            card.big(c, "Written to disk", used[0..sp], if (sp < used.len) used[sp + 1 ..] else "");
-            card.bar(c, if (m.swap_total > 0) @as(f32, @floatFromInt(m.swap_used)) / @as(f32, @floatFromInt(m.swap_total)) else 0, theme.hue(c, card.compressed_color), 6);
-            card.kv(c, "Swap size", view.size(c, m.swap_total));
-            card.kv(c, "Compressed", view.size(c, m.compressed));
-        }
-    }
+    memoryHeroCard(c, a);
+    memoryBreakdownRow(c, a);
     {
         const box = card.card(c);
         defer box.end();
@@ -305,11 +242,83 @@ pub fn memoryPage(c: *ui.Context, a: *App) void {
             defer h.end();
             var total: u64 = 0;
             for (a.everyone.groups.items) |g| total += g.memory;
-            ui.text(c, c.print("{s} in all", .{procs.bytes(&b[0], total)}), .{ .size = 11.5, .color = c.theme.muted });
+            ui.text(c, c.print("{s} in all", .{procs.bytes(&b, total)}), .{ .size = 11.5, .color = c.theme.muted });
         }
         card.treemap(c, a, 130);
     }
     card.topList(c, a, "Using the Most Memory", "memorychip", card.memory_tint, .memory, .memory);
+}
+
+fn memoryHeroCard(c: *ui.Context, a: *App) void {
+    const m = &a.metrics.memory;
+    var b: [2][32]u8 = undefined;
+    const box = card.card(c);
+    defer box.end();
+    {
+        const h = card.head(c, "memorychip", card.memory_tint, "Memory");
+        defer h.end();
+        card.legend(c, card.app_color, "App");
+        card.legend(c, card.compressed_color, "Compressed");
+        card.legend(c, card.wired_color, "Wired");
+        if (m.level != .normal) card.tag(c, m.level.title(), pressureColor(c, m.level));
+    }
+    {
+        const r = ui.div(c).row().wFull().gap(16).itemsStart();
+        defer r.end();
+        {
+            const l = ui.div(c).column().w(150);
+            defer l.end();
+            const used = view.size(c, m.used());
+            const sp = std.mem.indexOfScalar(u8, used, ' ') orelse used.len;
+            card.big(c, c.print("In use of {s}", .{procs.bytes(&b[1], m.total)}), used[0..sp], if (sp < used.len) used[sp + 1 ..] else "");
+        }
+        card.stat(c, "App", view.size(c, m.app), "");
+        card.stat(c, "Wired", view.size(c, m.wired), "");
+        card.stat(c, "Compressed", view.size(c, m.compressed), "");
+        card.stat(c, "Cached", c.print("{s}", .{procs.bytes(&b[0], m.cached)}), "");
+    }
+    const slices = memorySlices(c, m);
+    card.stacked(c, &slices, 7);
+    card.chart(c, a, "mem-chart", card.memory_tint, &memory_series, .{ .rows = 16, .max = 1 });
+}
+
+fn memoryBreakdownRow(c: *ui.Context, a: *App) void {
+    const m = &a.metrics.memory;
+    assert(m.pressure >= 0 and m.pressure <= 100);
+    const r = card.pair(c);
+    defer r.end();
+    memoryByType(c, a);
+    {
+        const box = card.half(c);
+        defer box.end();
+        {
+            const h = card.head(c, "gauge.with.dots.needle.33percent", .yellow, "Pressure");
+            defer h.end();
+            if (m.level != .normal) card.tag(c, m.level.title(), pressureColor(c, m.level));
+        }
+        {
+            const ring = ui.div(c).row().wFull().justifyCenter();
+            defer ring.end();
+            const color = pressureColor(c, m.level);
+            card.donut(c, 104, &.{ .{ .color = color, .value = m.pressure }, .{ .color = color.alpha(0.2), .value = 100 - m.pressure } }, c.print("{d:.0}%", .{m.pressure}), "pressure");
+        }
+        card.kv(c, "Page-ins", c.print("{d:.0} /s", .{m.pageins}));
+        card.kv(c, "Swap-outs", c.print("{d:.0} /s", .{m.swapouts}));
+    }
+    {
+        const box = card.half(c);
+        defer box.end();
+        {
+            const h = card.head(c, "externaldrive", card.compressed_color, "Swap");
+            h.end();
+        }
+        const used = view.size(c, m.swap_used);
+        const sp = std.mem.indexOfScalar(u8, used, ' ') orelse used.len;
+        card.big(c, "Written to disk", used[0..sp], if (sp < used.len) used[sp + 1 ..] else "");
+        card.bar(c, if (m.swap_total > 0) @as(f32, @floatFromInt(m.swap_used)) / @as(f32, @floatFromInt(m.swap_total)) else 0, theme.hue(c, card.compressed_color), 6);
+        card.kv(c, "Swap size", view.size(c, m.swap_total));
+        card.kv(c, "Compressed", view.size(c, m.compressed));
+    }
 }
 
 pub fn gpuPage(c: *ui.Context, a: *App) void {

@@ -1,18 +1,14 @@
 const std = @import("std");
+const metrics = @import("metrics.zig");
+const iokit = @import("iokit.zig");
+const assert = std.debug.assert;
 
 extern "c" fn proc_listallpids(buf: ?*anyopaque, size: c_int) c_int;
 extern "c" fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buf: *anyopaque, size: c_int) c_int;
 extern "c" fn proc_pidpath(pid: c_int, buf: [*]u8, size: u32) c_int;
 extern "c" fn proc_pid_rusage(pid: c_int, flavor: c_int, buf: *anyopaque) c_int;
 extern "c" fn mach_timebase_info(info: *[2]u32) c_int;
-extern "c" fn mach_host_self() c_uint;
-extern "c" fn host_processor_info(host: c_uint, flavor: c_int, count: *c_uint, info: *?[*]c_int, info_count: *c_uint) c_int;
-extern "c" fn host_statistics64(host: c_uint, flavor: c_int, info: *anyopaque, count: *c_uint) c_int;
-extern "c" fn vm_deallocate(task: c_uint, addr: usize, size: usize) c_int;
-extern "c" var mach_task_self_: c_uint;
-extern "c" var vm_kernel_page_size: usize;
 extern "c" fn sysctlbyname(name: [*:0]const u8, old: ?*anyopaque, oldlen: ?*usize, new: ?*const anyopaque, newlen: usize) c_int;
-extern "c" fn statfs(path: [*:0]const u8, buf: *StatFs) c_int;
 extern "c" fn kill(pid: c_int, sig: c_int) c_int;
 extern "c" fn getuid() c_uint;
 extern "c" fn getpid() c_int;
@@ -21,13 +17,6 @@ extern "c" fn getpwuid(uid: c_uint) ?*extern struct { name: ?[*:0]const u8 };
 const PROC_PIDTASKINFO = 4;
 const PROC_PIDTBSDSHORTINFO = 13;
 const RUSAGE_INFO_V6 = 6;
-const PROCESSOR_CPU_LOAD_INFO = 2;
-const HOST_VM_INFO64 = 4;
-const CPU_STATE_USER = 0;
-const CPU_STATE_SYSTEM = 1;
-const CPU_STATE_IDLE = 2;
-const CPU_STATE_NICE = 3;
-const CPU_STATE_MAX = 4;
 const MAXPATHLEN = 1024;
 const max_pids = 16384;
 const percent = 100;
@@ -101,52 +90,10 @@ const TaskInfo = extern struct {
     priority: i32,
 };
 
-const VmStats = extern struct {
-    free_count: u32,
-    active_count: u32,
-    inactive_count: u32,
-    wire_count: u32,
-    zero_fill_count: u64,
-    reactivations: u64,
-    pageins: u64,
-    pageouts: u64,
-    faults: u64,
-    cow_faults: u64,
-    lookups: u64,
-    hits: u64,
-    purges: u64,
-    purgeable_count: u32,
-    speculative_count: u32,
-    decompressions: u64,
-    compressions: u64,
-    swapins: u64,
-    swapouts: u64,
-    compressor_page_count: u32,
-    throttled_count: u32,
-    external_page_count: u32,
-    internal_page_count: u32,
-    total_uncompressed_pages_in_compressor: u64,
-};
-
-const StatFs = extern struct {
-    bsize: u32,
-    iosize: i32,
-    blocks: u64,
-    bfree: u64,
-    bavail: u64,
-    files: u64,
-    ffree: u64,
-    fsid: [2]i32,
-    owner: u32,
-    fstype: u32,
-    flags: u32,
-    fssubtype: u32,
-    fstypename: [16]u8,
-    mntonname: [1024]u8,
-    mntfromname: [1024]u8,
-    flags_ext: u32,
-    reserved: [7]u32,
-};
+comptime {
+    assert(@sizeOf(ShortInfo) == 64);
+    assert(@sizeOf(TaskInfo) == 96);
+}
 
 pub const Proc = struct {
     pid: i32,
@@ -173,7 +120,7 @@ pub const System = struct {
     threads: u64 = 0,
 };
 
-pub const Signal = enum(c_int) { quit = @intFromEnum(std.c.SIG.TERM), force = @intFromEnum(std.c.SIG.KILL) };
+pub const Signal = enum(c_int) { quit = @backingInt(std.c.SIG.TERM), force = @backingInt(std.c.SIG.KILL) };
 
 pub const QuitError = error{ NotYours, Itself, Failed, Protected, Gone };
 
@@ -194,20 +141,22 @@ pub fn sameProcess(pid: i32, start: u64, uuid: [16]u8) bool {
     return ru.proc_start_abstime == start and std.mem.eql(u8, &ru.uuid, &uuid);
 }
 
-const Prev = struct { time_ns: u64, disk: u64, energy: u64 };
-
 const Known = struct {
     start: u64,
     uuid: [16]u8,
+    prev_time_ns: u64 = 0,
+    prev_disk: u64 = 0,
+    prev_energy: u64 = 0,
+    path: []u8,
+    user: []const u8,
     ppid: u32,
     uid: u32,
+    seen: u32,
+    name_off: u16,
+    name_len: u16,
+    bundle_len: u16,
+    has_prev: bool = false,
     comm: [16]u8,
-    path: []u8,
-    name: []const u8,
-    bundle: []const u8,
-    user: []const u8,
-    prev: ?Prev = null,
-    seen: usize,
 };
 
 pub const Raw = struct {
@@ -224,10 +173,14 @@ pub const Raw = struct {
 
 pub const Reading = struct {
     gpa: std.mem.Allocator,
+    home: [:0]const u8 = "/",
     pids: []c_int = &.{},
     items: std.ArrayList(Raw) = .empty,
+    thermometer: iokit.Thermometer = .{},
+    sys: metrics.SysSnapshot = .{},
 
     pub fn deinit(r: *Reading) void {
+        r.thermometer.deinit();
         r.items.deinit(r.gpa);
         if (r.pids.len > 0) r.gpa.free(r.pids);
     }
@@ -235,8 +188,10 @@ pub const Reading = struct {
     pub fn read(r: *Reading, count_threads: bool) void {
         r.items.clearRetainingCapacity();
         if (r.pids.len == 0) r.pids = r.gpa.alloc(c_int, max_pids) catch return;
+        assert(r.pids.len == max_pids);
         const got = proc_listallpids(r.pids.ptr, @intCast(r.pids.len * @sizeOf(c_int)));
         const n: usize = @min(r.pids.len, @as(usize, @intCast(@max(0, got))));
+        assert(n <= max_pids);
         r.items.ensureTotalCapacity(r.gpa, n) catch return;
         var ru: Rusage = undefined;
         var ti: TaskInfo = undefined;
@@ -255,12 +210,14 @@ pub const Reading = struct {
             }
             r.items.appendAssumeCapacity(raw);
         }
+        r.sys = metrics.readSnapshot(r.home.ptr, &r.thermometer);
     }
 };
 
 pub const Sampler = struct {
     gpa: std.mem.Allocator,
     procs: std.ArrayList(Proc) = .empty,
+    pid_index: std.AutoHashMapUnmanaged(i32, u32) = .empty,
     system: System = .{},
     users: std.AutoHashMapUnmanaged(u32, []u8) = .empty,
     cache: std.AutoHashMapUnmanaged(i32, Known) = .empty,
@@ -279,16 +236,19 @@ pub const Sampler = struct {
     home: [:0]const u8 = "/",
 
     pub fn init(gpa: std.mem.Allocator, home: [:0]const u8) Sampler {
+        assert(home.len > 0);
         var tb: [2]u32 = .{ 1, 1 };
         _ = mach_timebase_info(&tb);
         var total: u64 = 0;
         var len: usize = @sizeOf(u64);
         _ = sysctlbyname("hw.memsize", &total, &len, null, 0);
-        return .{ .gpa = gpa, .num = tb[0], .den = @max(1, tb[1]), .reading = .{ .gpa = gpa }, .uid = getuid(), .self_pid = getpid(), .home = home, .system = .{ .mem_total = total } };
+        assert(tb[1] > 0);
+        return .{ .gpa = gpa, .num = tb[0], .den = @max(1, tb[1]), .reading = .{ .gpa = gpa, .home = home }, .uid = getuid(), .self_pid = getpid(), .home = home, .system = .{ .mem_total = total } };
     }
 
     pub fn deinit(s: *Sampler) void {
         s.procs.deinit(s.gpa);
+        s.pid_index.deinit(s.gpa);
         var known = s.cache.valueIterator();
         while (known.next()) |k| s.gpa.free(k.path);
         s.cache.deinit(s.gpa);
@@ -312,43 +272,61 @@ pub const Sampler = struct {
 
     pub fn sample(s: *Sampler, now: f64) void {
         s.reading.read(s.count_threads);
-        s.apply(s.reading.items.items, now);
+        s.applyWith(s.reading.items.items, &s.reading.sys, now);
     }
 
     pub fn apply(s: *Sampler, raws: []const Raw, now: f64) void {
+        var dummy: iokit.Thermometer = .{};
+        defer dummy.deinit();
+        const sys = metrics.readSnapshot(s.home.ptr, &dummy);
+        s.applyWith(raws, &sys, now);
+    }
+
+    pub fn applyWith(s: *Sampler, raws: []const Raw, sys: *const metrics.SysSnapshot, now: f64) void {
+        assert(s.den > 0);
         s.procs.clearRetainingCapacity();
+        s.pid_index.clearRetainingCapacity();
         s.procs.ensureTotalCapacity(s.gpa, raws.len) catch return;
+        s.pid_index.ensureTotalCapacity(s.gpa, @intCast(raws.len)) catch return;
         s.cache.ensureUnusedCapacity(s.gpa, @intCast(raws.len)) catch return;
         s.gone.ensureTotalCapacity(s.gpa, s.cache.count()) catch return;
         const wall = now - s.prev_wall;
-        const gen = s.samples + 1;
+        const gen: u32 = @intCast((s.samples % std.math.maxInt(u32)) + 1);
         s.system.power = 0;
         s.system.threads = 0;
-        for (raws) |raw| {
+        for (raws) |*raw| {
             const k = s.lookUp(raw.pid, raw.start, raw.uuid) orelse continue;
             k.seen = gen;
-            var p: Proc = .{ .pid = raw.pid, .uid = k.uid, .name = k.name, .bundle = k.bundle, .user = k.user };
+            const nm = if (k.name_len > 0) k.path[k.name_off .. k.name_off + k.name_len] else "";
+            const bnd = k.path[0..k.bundle_len];
+            var p: Proc = .{ .pid = raw.pid, .uid = k.uid, .name = nm, .bundle = bnd, .user = k.user };
             if (raw.readable) {
                 const t = raw.cpu_ticks * s.num / s.den;
                 p.memory = raw.memory;
                 p.cpu_time_ns = t;
                 p.known = true;
                 p.threads = raw.threads;
-                if (s.samples > 0 and wall > 0) if (k.prev) |before| {
+                if (s.samples > 0 and wall > 0 and k.has_prev) {
                     const wall_ns = wall * std.time.ns_per_s;
-                    p.cpu = @floatCast(@as(f64, @floatFromInt(t -| before.time_ns)) / wall_ns * percent);
-                    p.disk_rate = @floatCast(@as(f64, @floatFromInt(raw.disk -| before.disk)) / wall);
-                    p.energy = @floatCast(@as(f64, @floatFromInt(raw.energy -| before.energy)) / wall_ns);
+                    p.cpu = @floatCast(@as(f64, @floatFromInt(t -| k.prev_time_ns)) / wall_ns * percent);
+                    p.disk_rate = @floatCast(@as(f64, @floatFromInt(raw.disk -| k.prev_disk)) / wall);
+                    p.energy = @floatCast(@as(f64, @floatFromInt(raw.energy -| k.prev_energy)) / wall_ns);
                     s.system.power += p.energy;
-                };
-                k.prev = .{ .time_ns = t, .disk = raw.disk, .energy = raw.energy };
+                }
+                k.has_prev = true;
+                k.prev_time_ns = t;
+                k.prev_disk = raw.disk;
+                k.prev_energy = raw.energy;
             }
             s.system.threads += p.threads;
+            const idx: u32 = @intCast(s.procs.items.len);
             s.procs.appendAssumeCapacity(p);
+            s.pid_index.putAssumeCapacity(p.pid, idx);
         }
+        assert(s.procs.items.len <= raws.len);
         s.forget(gen);
         s.prev_wall = now;
-        s.readSystem();
+        s.applySystem(sys);
         s.samples += 1;
     }
 
@@ -364,6 +342,10 @@ pub const Sampler = struct {
         const full = if (plen > 0) path[0..@intCast(plen)] else std.mem.sliceTo(&info.comm, 0);
         const owned = s.gpa.dupe(u8, full) catch return null;
         if (cached) |k| s.gpa.free(k.path);
+        const nm = displayName(owned);
+        const name_off: u16 = if (nm.len > 0) @intCast(@intFromPtr(nm.ptr) - @intFromPtr(owned.ptr)) else 0;
+        const name_len: u16 = @intCast(nm.len);
+        const bundle_len: u16 = @intCast(outerBundle(owned).len);
         const k = s.cache.getOrPutAssumeCapacity(pid).value_ptr;
         k.* = .{
             .start = start,
@@ -372,55 +354,33 @@ pub const Sampler = struct {
             .uid = info.uid,
             .comm = info.comm,
             .path = owned,
-            .name = displayName(owned),
-            .bundle = outerBundle(owned),
+            .name_off = name_off,
+            .name_len = name_len,
+            .bundle_len = bundle_len,
             .user = s.userName(info.uid),
             .seen = 0,
         };
         return k;
     }
 
-    fn forget(s: *Sampler, gen: usize) void {
+    fn forget(s: *Sampler, gen: u32) void {
         s.gone.clearRetainingCapacity();
         var it = s.cache.iterator();
         while (it.next()) |e| if (e.value_ptr.seen != gen) s.gone.appendAssumeCapacity(e.key_ptr.*);
         for (s.gone.items) |pid| if (s.cache.fetchRemove(pid)) |e| s.gpa.free(e.value.path);
     }
 
-    fn readSystem(s: *Sampler) void {
-        var cpus: c_uint = 0;
-        var info: ?[*]c_int = null;
-        var count: c_uint = 0;
-        if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpus, &info, &count) == 0) if (info) |data| {
-            defer _ = vm_deallocate(mach_task_self_, @intFromPtr(data), count * @sizeOf(c_int));
-            var busy: u64 = 0;
-            var all: u64 = 0;
-            for (0..cpus) |i| {
-                const c = data[i * CPU_STATE_MAX ..][0..CPU_STATE_MAX];
-                const user = @as(u64, @as(u32, @bitCast(c[CPU_STATE_USER]))) + @as(u32, @bitCast(c[CPU_STATE_NICE]));
-                const sys = @as(u64, @as(u32, @bitCast(c[CPU_STATE_SYSTEM])));
-                busy += user + sys;
-                all += user + sys + @as(u32, @bitCast(c[CPU_STATE_IDLE]));
-            }
-            if (s.samples > 0 and all > s.prev_all) s.system.cpu = @floatCast(@as(f64, @floatFromInt(busy -| s.prev_busy)) / @as(f64, @floatFromInt(all - s.prev_all)) * percent);
-            s.prev_busy = busy;
-            s.prev_all = all;
-        };
-        var vm: VmStats = undefined;
-        var vcount: c_uint = @sizeOf(VmStats) / @sizeOf(c_int);
-        if (host_statistics64(mach_host_self(), HOST_VM_INFO64, &vm, &vcount) == 0) {
-            const page: u64 = vm_kernel_page_size;
-            const app = (@as(u64, vm.internal_page_count) -| vm.purgeable_count) * page;
-            s.system.mem_used = app + @as(u64, vm.wire_count) * page + @as(u64, vm.compressor_page_count) * page;
-        }
-        var fs: StatFs = undefined;
-        if (statfs(s.home.ptr, &fs) == 0) {
-            s.system.disk_free = fs.bavail * fs.bsize;
-            s.system.disk_total = fs.blocks * fs.bsize;
-        }
+    fn applySystem(s: *Sampler, sys: *const metrics.SysSnapshot) void {
+        if (s.samples > 0 and sys.cpu_all > s.prev_all) s.system.cpu = @floatCast(@as(f64, @floatFromInt(sys.cpu_busy -| s.prev_busy)) / @as(f64, @floatFromInt(sys.cpu_all - s.prev_all)) * percent);
+        s.prev_busy = sys.cpu_busy;
+        s.prev_all = sys.cpu_all;
+        if (sys.vm_valid) s.system.mem_used = sys.app + sys.wired + sys.compressed;
+        s.system.disk_free = sys.disk_free;
+        s.system.disk_total = sys.disk_total;
     }
 
     pub fn find(s: *const Sampler, pid: i32) ?*const Proc {
+        if (s.pid_index.get(pid)) |idx| if (idx < s.procs.items.len and s.procs.items[idx].pid == pid) return &s.procs.items[idx];
         for (s.procs.items) |*p| if (p.pid == pid) return p;
         return null;
     }
@@ -448,7 +408,7 @@ pub const Sampler = struct {
 
     pub fn quit(s: *const Sampler, pid: i32, sig: Signal, send: *const fn (c_int, c_int) callconv(.c) c_int) QuitError!void {
         try s.mayQuit(pid);
-        if (send(pid, @intFromEnum(sig)) != 0) return error.Failed;
+        if (send(pid, @backingInt(sig)) != 0) return error.Failed;
     }
 };
 
@@ -463,6 +423,7 @@ pub fn alive(pid: i32, start: u64) bool {
 }
 
 pub fn rootsFirst(pids: []i32, parents: []i32) void {
+    assert(pids.len == parents.len);
     var roots: usize = 0;
     for (0..pids.len) |i| {
         if (std.mem.indexOfScalar(i32, pids, parents[i]) != null) continue;
@@ -470,6 +431,7 @@ pub fn rootsFirst(pids: []i32, parents: []i32) void {
         std.mem.swap(i32, &parents[roots], &parents[i]);
         roots += 1;
     }
+    assert(roots <= pids.len);
 }
 
 pub fn displayName(path: []const u8) []const u8 {

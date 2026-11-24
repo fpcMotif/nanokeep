@@ -1,4 +1,5 @@
 const std = @import("std");
+const assert = std.debug.assert;
 
 extern "c" fn getpid() c_int;
 extern "c" fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *RusageV4) c_int;
@@ -40,6 +41,10 @@ const RusageV4 = extern struct {
     runnable_time: u64,
 };
 
+comptime {
+    assert(@sizeOf(RusageV4) == 296);
+}
+
 pub const Footprint = struct { now: u64, peak: u64, interval_peak: u64 };
 
 pub fn footprint() Footprint {
@@ -69,11 +74,14 @@ pub const Stats = struct {
     p95: f64,
 
     pub fn of(samples: []f64) Stats {
+        assert(samples.len > 0);
         std.mem.sort(f64, samples, {}, std.sort.asc(f64));
         return .{ .p50 = rank(samples, 50), .p95 = rank(samples, 95) };
     }
 
     fn rank(sorted: []const f64, p: usize) f64 {
+        assert(sorted.len > 0);
+        assert(p <= 100);
         const r = (p * sorted.len + 99) / 100;
         return sorted[@max(r, 1) - 1];
     }
@@ -81,7 +89,8 @@ pub const Stats = struct {
 
 pub fn parseLeaks(out: []const u8) ?u64 {
     var lines = std.mem.splitScalar(u8, out, '\n');
-    while (lines.next()) |line| {
+    for (0..out.len + 1) |_| {
+        const line = lines.next() orelse break;
         if (std.mem.indexOf(u8, line, "total leaked byte") == null) continue;
         const colon = std.mem.indexOf(u8, line, ": ") orelse continue;
         const rest = line[colon + 2 ..];
@@ -99,13 +108,14 @@ pub const Verdict = struct {
     metric: Metric,
     budget: ?Budget,
 
-    pub fn ok(v: Verdict) bool {
+    pub fn ok(v: *const Verdict) bool {
         const b = v.budget orelse return false;
         return v.metric.value <= b.budget;
     }
 };
 
 pub fn judge(metric: Metric, budgets: []const Budget) Verdict {
+    assert(metric.name.len > 0);
     for (budgets) |b| if (std.mem.eql(u8, b.name, metric.name)) return .{ .metric = metric, .budget = b };
     return .{ .metric = metric, .budget = null };
 }
