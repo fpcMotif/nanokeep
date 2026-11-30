@@ -458,6 +458,7 @@ pub const App = struct {
     fn accessGranted(ctx: *anyopaque) void {
         const a: *App = @ptrCast(@alignCast(ctx));
         a.toaster.push(.{ .status = .success, .title = "Full Disk Access is on", .message = "Looking through Installers and the Trash now." });
+        a.confirm_clean = false;
         a.cleaner.scan();
         if (a.window) |w| w.redraw();
     }
