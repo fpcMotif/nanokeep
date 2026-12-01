@@ -1825,3 +1825,29 @@ test "the bench reads the leak count from the leaks tool's summary" {
     try std.testing.expectEqual(@as(?u64, 1), measure.parseLeaks("Process 7: 1 leak for 16 total leaked bytes.\n"));
     try std.testing.expectEqual(@as(?u64, null), measure.parseLeaks("leaks[9]: [fatal] unable to read input graph: task_for_pid failed\n"));
 }
+
+test "a Full Disk Access grant closes the clean dialog before it scans" {
+    const t = try Tmp.make();
+    defer t.remove();
+    try t.sh("mkdir -p Library/Caches/com.vendor.big 'Library/Application Support/com.apple.TCC' && dd if=/dev/urandom of=Library/Caches/com.vendor.big/blob bs=4096 count=8 2>/dev/null && printf x > 'Library/Application Support/com.apple.TCC/TCC.db'", .{});
+    var a: App = .init(gpa, t.path(), "", &.{});
+    defer a.deinit();
+    a.cleaner.sync = true;
+    a.inventory.loaded = true;
+    a.cleaner.scan();
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&a, view), .{});
+    defer tester.deinit();
+    tester.resize(compact_w, compact_h);
+    tester.frame();
+    try tester.clickText("Cleanup");
+    tester.settle(1);
+    var label: [48]u8 = undefined;
+    try tester.clickText(try cleanLabel(&label, &a));
+    tester.settle(1);
+    try std.testing.expect(a.confirm_clean);
+    const started = a.cleaner.started;
+    a.requestAccess();
+    try std.testing.expect(!a.confirm_clean);
+    try std.testing.expect(a.cleaner.started != started);
+}
