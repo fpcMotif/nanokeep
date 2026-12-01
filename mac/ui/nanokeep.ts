@@ -92,7 +92,7 @@ type ProcessesMessage = typeof ProcessesMessage.Type
 
 const ProcessesPage = component({
   name: "ProcessesPage",
-  props: Schema.Struct({ live: Schema.Boolean, total: Schema.Number }),
+  props: Schema.Struct({ live: Schema.Boolean, visible: Schema.Boolean, total: Schema.Number }),
   model: Schema.Struct({
     query: Schema.String, show: Show, sort: Sort, reversed: Schema.Boolean,
     selected: Schema.NullOr(Schema.Struct({ pid: Schema.Number, name: Schema.String })),
@@ -132,7 +132,7 @@ const ProcessesPage = component({
           { id: "quit", title: "Quit", destructive: false, enabled: canQuit },
           { id: "forceQuit", title: "Force Quit", destructive: true, enabled: canQuit }
         ],
-        ...(model.confirm && model.selected ? {
+        ...(h.props.visible && model.confirm && model.selected ? {
           confirm: {
             title: force ? `Force quit ${model.selected.name}?` : `Quit ${model.selected.name}?`,
             message: force ? "Unsaved changes in this process will be lost." : "The process can ask to save first.",
@@ -215,11 +215,14 @@ export const Nanokeep = component({
     const slot = (page: string) => PageSlot<Message>({ visible: model.page === page })
     const slots = [
       slot("processes").children(
-        ProcessesPage(h, { key: "processes", props: { live: model.live && model.page === "processes", total: m?.processCount ?? 0 } })),
+        ProcessesPage(h, {
+          key: "processes",
+          props: { live: model.live && model.page === "processes", visible: model.page === "processes", total: m?.processCount ?? 0 }
+        })),
       slot("apps").children(
-        AppsPage(h, { key: "apps", onEmit: { Counted: ({ count }) => Message.CountedApps({ count }) } })),
+        AppsPage(h, { key: "apps", props: { visible: model.page === "apps" }, onEmit: { Counted: ({ count }) => Message.CountedApps({ count }) } })),
       slot("cleanup").children(
-        CleanupPage(h, { key: "cleanup", onEmit: { Found: ({ bytes }) => Message.FoundClean({ bytes }) } }))
+        CleanupPage(h, { key: "cleanup", props: { visible: model.page === "cleanup" }, onEmit: { Found: ({ bytes }) => Message.FoundClean({ bytes }) } }))
     ]
     return Shell<Message>(
       {

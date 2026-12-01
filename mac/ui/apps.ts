@@ -116,6 +116,7 @@ const Events = UiSchema.TaggedEnum({ Counted: { count: Schema.Number } })
 
 export const AppsPage = component({
   name: "AppsPage",
+  props: Schema.Struct({ visible: Schema.Boolean }),
   model: Schema.Struct({
     generation: Schema.Number, query: Schema.String, sort: AppSort, reversed: Schema.Boolean,
     selected: Schema.NullOr(Selected), count: Schema.Number, confirm: Schema.Boolean,
@@ -162,7 +163,7 @@ export const AppsPage = component({
         { id: "reload", title: "Reload", icon: "arrow.clockwise", destructive: false, enabled: model.removal === null },
         { id: "remove", title: "Move to Trash", icon: "trash", destructive: true, enabled: model.selected !== null && model.removal === null }
       ],
-      ...(model.confirm && model.selected ? {
+      ...(h.props.visible && model.confirm && model.selected ? {
         confirm: {
           title: `Move ${model.selected.name} to the Trash?`,
           message: `${bytes(model.selected.bytes)} goes to the Trash. You can put it back from there.`,
