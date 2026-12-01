@@ -39,7 +39,7 @@ function request(id: number, categories: readonly Category[], selected: readonly
 }
 
 const BodyProps = Schema.Struct({
-  generation: Schema.Number, phase: Phase, selected: Schema.Array(Schema.String), expanded: Schema.Array(Schema.String),
+  visible: Schema.Boolean, generation: Schema.Number, phase: Phase, selected: Schema.Array(Schema.String), expanded: Schema.Array(Schema.String),
   confirm: Schema.Boolean, clean: Schema.NullOr(Schema.Number), scannedAt: Schema.NullOr(Schema.Number), notice: Schema.String
 })
 const BodyMessage = UiSchema.TaggedEnum({
@@ -108,7 +108,7 @@ const CleanupBody = component({
             items: c && p.expanded.includes(s.kind) ? c.items.slice(0, 12).map(i => ({ name: i.name, size: bytes(i.bytes) })) : []
           }
         }),
-        ...(p.confirm && chosenBytes > 0 ? {
+        ...(p.visible && p.confirm && chosenBytes > 0 ? {
           confirm: { title: `Clean ${bytes(chosenBytes)}?`, message: chosenNotes.join(" "), action: "Clean", destructive: true }
         } : {}),
         notice: p.notice
@@ -129,6 +129,7 @@ const toggle = (list: readonly string[], kind: string) => list.includes(kind) ? 
 
 export const CleanupPage = component({
   name: "CleanupPage",
+  props: Schema.Struct({ visible: Schema.Boolean }),
   model: Schema.Struct({
     generation: Schema.Number, phase: Phase, selected: Schema.Array(Schema.String), expanded: Schema.Array(Schema.String),
     confirm: Schema.Boolean, clean: Schema.NullOr(Schema.Number), cleans: Schema.Number,
@@ -172,7 +173,7 @@ export const CleanupPage = component({
   },
   view: (h, model) => CleanupBody(h, {
     props: {
-      generation: model.generation, phase: model.phase, selected: model.selected, expanded: model.expanded,
+      visible: h.props.visible, generation: model.generation, phase: model.phase, selected: model.selected, expanded: model.expanded,
       confirm: model.confirm, clean: model.clean, scannedAt: model.scannedAt, notice: model.notice
     },
     onEmit: {
