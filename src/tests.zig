@@ -918,6 +918,23 @@ test "with a reader thread, a tick starts a sample and the main queue finishes i
     try std.testing.expectEqual(@as(usize, 2), a.sampler.samples);
 }
 
+test "with a reader thread, opening a threads page during a read still shows thread counts at once" {
+    var a: App = .init(gpa, "/nonexistent-home", "", &.{});
+    defer a.deinit();
+    a.async_sampling = true;
+    a.page = .overview;
+    _ = a.tick(10);
+    a.page = .processes;
+    _ = a.tick(10.05);
+    var spins: usize = 0;
+    while (a.sampler.samples == 0 and spins < max_spins) : (spins += 1) spin();
+    try std.testing.expectEqual(@as(usize, 1), a.sampler.samples);
+    _ = a.tick(10.2);
+    spins = 0;
+    while (a.sampler.samples == 1 and spins < max_spins) : (spins += 1) spin();
+    try std.testing.expect(a.sampler.find(a.sampler.self_pid).?.threads >= 1);
+}
+
 test "thread counts are read only on the pages that show them, and at once when one opens" {
     var a: App = .init(gpa, "/nonexistent-home", "", &.{});
     defer a.deinit();

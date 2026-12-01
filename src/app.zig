@@ -551,9 +551,13 @@ const Reader = struct {
     busy: bool = false,
     orphan: bool = false,
     at: f64 = 0,
+    again_at: ?f64 = null,
 
     fn request(r: *Reader, t: f64, count_threads: bool) void {
-        if (r.busy) return;
+        if (r.busy) {
+            r.again_at = t;
+            return;
+        }
         r.busy = true;
         _ = std.c.pthread_mutex_lock(&r.mutex);
         r.at = t;
@@ -584,6 +588,10 @@ const Reader = struct {
         r.posted = false;
         r.busy = false;
         r.app.finishSample(r.reading.items.items, r.at);
+        if (r.again_at) |t| {
+            r.again_at = null;
+            r.request(t, r.app.sampler.count_threads);
+        }
         if (r.app.window) |w| w.redraw();
     }
 
