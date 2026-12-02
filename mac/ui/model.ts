@@ -1,12 +1,17 @@
+// traits-ignore-file separate-top-level-definitions: Top-level declarations are already blank-line separated with each schema paired only with its derived type.
+import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 
 export const Show = Schema.Literals(["all", "apps", "mine", "system"])
+
 export const Sort = Schema.Literals(["name", "cpu", "memory", "threads", "cpuTime", "pid", "user"])
+
 export const Range = Schema.Literals(["1m", "5m", "15m", "1h"])
 export type Range = typeof Range.Type
+
 export type Page = "overview" | "processes" | "cpu" | "memory" | "gpu" | "disk" | "network" | "energy" | "apps" | "cleanup" | "about"
 
-export const rangeSeconds: Record<Range, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600 }
+export const rangeSeconds: globalThis.Record<Range, number> = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600 }
 
 export const Process = Schema.Struct({
   pid: Schema.Number,
@@ -22,6 +27,7 @@ export const Process = Schema.Struct({
 export type Process = typeof Process.Type
 
 const Top = Schema.Array(Schema.Struct({ name: Schema.String, count: Schema.Number, value: Schema.Number }))
+
 const Series = Schema.Array(Schema.Number)
 
 export const Machine = Schema.Struct({
@@ -122,20 +128,29 @@ export type ProcessRow = {
 
 type Filters = { query: string; show: typeof Show.Type; sort: typeof Sort.Type; reversed: boolean }
 
-function compare(sort: typeof Sort.Type): (a: Process, b: Process) => number {
-  switch (sort) {
-    case "name": return (a, b) => a.name.localeCompare(b.name)
-    case "user": return (a, b) => a.user.localeCompare(b.user) || b.memory - a.memory
-    case "pid": return (a, b) => a.pid - b.pid
-    default: return (a, b) => b[sort] - a[sort]
-  }
+const comparators: globalThis.Record<typeof Sort.Type, (a: Process, b: Process) => number> = {
+  name: (a, b) => a.name.localeCompare(b.name),
+  cpu: (a, b) => b.cpu - a.cpu,
+  memory: (a, b) => b.memory - a.memory,
+  threads: (a, b) => b.threads - a.threads,
+  cpuTime: (a, b) => b.cpuTime - a.cpuTime,
+  pid: (a, b) => a.pid - b.pid,
+  user: (a, b) => a.user.localeCompare(b.user) || b.memory - a.memory
+}
+
+const showPredicates: globalThis.Record<typeof Show.Type, (p: Process) => boolean> = {
+  all: () => true,
+  apps: p => p.app,
+  mine: p => p.mine,
+  system: p => !p.mine
 }
 
 export function processRows(processes: readonly Process[], f: Filters): ProcessRow[] {
   const query = f.query.trim().toLowerCase()
-  const order = compare(f.sort)
+  const order = comparators[f.sort]
+  const matchesShow = showPredicates[f.show]
   return [...processes]
-    .filter(p => f.show === "all" || (f.show === "apps" ? p.app : f.show === "mine" ? p.mine : !p.mine))
+    .filter(matchesShow)
     .filter(p => query === "" || p.name.toLowerCase().includes(query) || String(p.pid) === query)
     .sort((a, b) => f.reversed ? order(b, a) : order(a, b))
     .map(p => ({
@@ -147,23 +162,24 @@ export function processRows(processes: readonly Process[], f: Filters): ProcessR
 
 export type SidebarItem = { page: string; title: string; icon: string; tint: string; figure: string; section: string }
 
-export type SidebarFigures = { apps: number | null; cleanup: number | null }
+export type SidebarFigures = { apps: Option.Option<number>; cleanup: Option.Option<number> }
 
-export function sidebar(sample: Machine | null, figures: SidebarFigures): SidebarItem[] {
-  const item = (page: Page, title: string, icon: string, tint: string, section: string, figure = ""): SidebarItem =>
-    ({ page, title, icon, tint, figure, section })
-  const s = sample
+export function sidebar(maybeSample: Option.Option<Machine>, figures: SidebarFigures): SidebarItem[] {
+  const item = (page: Page, title: string, icon: string, color: string, section: string, figure = ""): SidebarItem =>
+    ({ page, title, icon, tint: color, figure, section })
+  const reading = (format: (m: Machine) => string) =>
+    Option.match(maybeSample, { onNone: () => "", onSome: format })
   return [
     item("overview", "Overview", "square.grid.2x2", "#636366", ""),
-    item("processes", "Processes", "list.bullet", "#8e8e93", "", s ? String(s.processCount) : ""),
-    item("cpu", "CPU", "cpu", tint.cpu, "Hardware", s ? percent(s.cpu.user + s.cpu.system) : ""),
-    item("memory", "Memory", "memorychip", tint.memory, "Hardware", s && s.memory.total > 0 ? percent(s.memory.used / s.memory.total) : ""),
-    item("gpu", "GPU", "cube", tint.gpu, "Hardware", s ? percent(s.gpu.device) : ""),
-    item("disk", "Disk", "internaldrive", tint.disk, "Hardware", s ? rate(s.disk.read + s.disk.write) : ""),
-    item("network", "Network", "network", tint.network, "Hardware", s ? rate(s.net.down + s.net.up) : ""),
-    item("energy", "Energy", "bolt.fill", tint.energy, "Hardware", s ? watts(s.power.apps) : ""),
-    item("apps", "Apps", "square.grid.3x3.fill", "#8e8e93", "System", figures.apps === null ? "" : String(figures.apps)),
-    item("cleanup", "Cleanup", "sparkles", "#ff2d78", "System", figures.cleanup === null ? "" : bytes(figures.cleanup)),
+    item("processes", "Processes", "list.bullet", "#8e8e93", "", reading(s => String(s.processCount))),
+    item("cpu", "CPU", "cpu", tint.cpu, "Hardware", reading(s => percent(s.cpu.user + s.cpu.system))),
+    item("memory", "Memory", "memorychip", tint.memory, "Hardware", reading(s => s.memory.total > 0 ? percent(s.memory.used / s.memory.total) : "")),
+    item("gpu", "GPU", "cube", tint.gpu, "Hardware", reading(s => percent(s.gpu.device))),
+    item("disk", "Disk", "internaldrive", tint.disk, "Hardware", reading(s => rate(s.disk.read + s.disk.write))),
+    item("network", "Network", "network", tint.network, "Hardware", reading(s => rate(s.net.down + s.net.up))),
+    item("energy", "Energy", "bolt.fill", tint.energy, "Hardware", reading(s => watts(s.power.apps))),
+    item("apps", "Apps", "square.grid.3x3.fill", "#8e8e93", "System", Option.match(figures.apps, { onNone: () => "", onSome: String })),
+    item("cleanup", "Cleanup", "sparkles", "#ff2d78", "System", Option.match(figures.cleanup, { onNone: () => "", onSome: bytes })),
     item("about", "About This Mac", "laptopcomputer", "#8e8e93", "System")
   ]
 }
