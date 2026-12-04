@@ -5,7 +5,9 @@ comptime {
     if (builtin.zig_version.major != 0 or builtin.zig_version.minor != 17) @compileError("nanokeep builds with Zig 0.17.x. Run `mise exec -- zig build`; mise.toml pins the version.");
 }
 
-const info_plist =
+const macos_version_min: std.SemanticVersion = .{ .major = 14, .minor = 0, .patch = 0 };
+
+const info_plist = std.fmt.comptimePrint(
     \\<?xml version="1.0" encoding="UTF-8"?>
     \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
     \\<plist version="1.0"><dict>
@@ -16,15 +18,19 @@ const info_plist =
     \\<key>CFBundlePackageType</key><string>APPL</string>
     \\<key>CFBundleShortVersionString</key><string>0.1.0</string>
     \\<key>CFBundleVersion</key><string>1</string>
-    \\<key>LSMinimumSystemVersion</key><string>14.0</string>
+    \\<key>LSMinimumSystemVersion</key><string>{d}.{d}</string>
     \\<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     \\<key>NSHighResolutionCapable</key><true/>
     \\</dict></plist>
     \\
-;
+, .{ macos_version_min.major, macos_version_min.minor });
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    const target = b.standardTargetOptions(.{ .default_target = .{
+        .cpu_model = .native,
+        .os_tag = .macos,
+        .os_version_min = .{ .semver = macos_version_min },
+    } });
     const optimize = b.standardOptimizeOption(.{});
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize, .portable = true }).module("nanoui");
     const imports: []const std.Build.Module.Import = &.{.{ .name = "nanoui", .module = nanoui }};
@@ -81,5 +87,21 @@ pub fn build(b: *std.Build) void {
     tests.root_module.linkFramework("IOKit", .{});
     tests.root_module.linkFramework("IOSurface", .{});
     tests.root_module.linkFramework("QuartzCore", .{});
-    b.step("test", "Run nanokeep tests").dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test", "Run nanokeep tests");
+    const tests_run = b.addRunArtifact(tests);
+    tests_run.setCwd(b.path("."));
+    test_step.dependOn(&tests_run.step);
+
+    const tidy = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tidy.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    const tidy_run = b.addRunArtifact(tidy);
+    tidy_run.setCwd(b.path("."));
+    const fmt = b.addFmt(.{ .paths = &.{ b.path("src"), b.path("build.zig") }, .check = true });
+    const tidy_step = b.step("tidy", "Check formatting and the TigerStyle limits");
+    tidy_step.dependOn(&tidy_run.step);
+    tidy_step.dependOn(&fmt.step);
+    test_step.dependOn(tidy_step);
 }

@@ -22,6 +22,10 @@ const measure = @import("measure.zig");
 const info_plist = @import("plist.zig");
 const usage = @import("usage.zig");
 const fuzzy = @import("fuzzy.zig");
+
+test {
+    _ = @import("design_tokens.zig");
+}
 const objc = nanoui.objc;
 
 extern "c" fn opendir(path: [*:0]const u8) ?*anyopaque;
@@ -1967,6 +1971,16 @@ test "every page draws from this Mac's samples" {
     try tester.clickText("Show");
     tester.settle(1);
     try std.testing.expect(a.show_serial);
+
+    var dark_tester: ui.Tester = undefined;
+    try dark_tester.init(gpa, .init(&a, view), .{ .dark = true });
+    defer dark_tester.deinit();
+    dark_tester.resize(wide_w, wide_h);
+    for (pages) |p| {
+        a.page = p.page;
+        dark_tester.settle(1);
+        try std.testing.expect(dark_tester.hasText(p.text));
+    }
 }
 
 test "the cleanup page shows a scan as it runs and what it found" {
