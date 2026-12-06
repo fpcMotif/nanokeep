@@ -143,8 +143,8 @@ NoScanStartsUnderCleanDialog == ~scanUnderDialog
 ConfirmedCleanRuns == ~cleanDropped
 \* The clean acts on the scan the dialog was opened on.
 CleanUsesTheScanTheDialogShowed == ~cleanedOther
-\* docs/state-machines.md, Cleaner invariant 6.
+\* A scan asked for during a job is remembered only while that job exists.
 AgainOnlyWithJob == phase = "idle" => ~again
-\* docs/state-machines.md, Cleaner invariant 4.
+\* A finished scan has applied every category.
 FoundMeansFullScan == (phase = "idle" /\ scanned) => full
 ====
