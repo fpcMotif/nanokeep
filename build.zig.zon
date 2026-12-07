@@ -2,11 +2,11 @@
     .name = .nanokeep,
     .version = "0.1.0",
     .fingerprint = 0x4eaa33108bab5c3f,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.18.0-dev.1385+f20d3fbca",
     .dependencies = .{
         .nanoui = .{
-            .url = "git+https://github.com/fpcMotif/nanoui#b5316d5911bbb0cd7d69e11751e0ebe646b43128",
-            .hash = "nanoui-0.4.0-we0KMaSPDQANfCpD8xuHqINtGfv-Rqwf016PIC7pVS-e",
+            .url = "git+https://github.com/fpcMotif/nanoui#329a595b83b2d9a2951c5706b57c8f891447c985",
+            .hash = "nanoui-0.14.13-we0KMd8WaQAauhCxb-UqOJQdF65_SJQVoHPUjGgK4gE6",
         },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src" },
