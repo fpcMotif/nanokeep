@@ -1,0 +1,21 @@
+// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(
+    name: "NanokeepLoom",
+    platforms: [.macOS(.v14)],
+    dependencies: [
+        .package(url: "https://github.com/TelegramMessenger/Loom", revision: "d2d5ffa"),
+    ],
+    targets: [
+        .executableTarget(
+            name: "NanokeepLoom",
+            dependencies: [
+                .product(name: "LoomCompiler", package: "Loom"),
+                .product(name: "LoomCore", package: "Loom"),
+                .product(name: "LoomUI", package: "Loom"),
+            ],
+            resources: [.copy("Processes.loom")]
+        ),
+    ]
+)
