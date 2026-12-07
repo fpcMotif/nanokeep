@@ -1,0 +1,238 @@
+state page = "processes"
+state rows = []
+state total = 0
+state groupCount = 0
+state shownCount = 0
+state query = ""
+state show = 2
+state sort = "memory"
+state reversed = false
+state selected = ""
+state selectedName = ""
+state selectedCount = 0
+state confirm = ""
+state toast = ""
+state cpu = ""
+state memory = ""
+state cpuShare = ""
+state memoryShare = ""
+state machine = "Mac"
+state chip = ""
+state uptime = ""
+
+func figure(id) = id == "processes" ? "\(total)" : id == "cpu" ? cpuShare : id == "memory" ? memoryShare : ""
+func go(id) { withAnimation(0.32) { page = id } }
+func pick(r) { withAnimation(0.16) { selected = r.id; selectedName = r.name; selectedCount = r.member ? 1 : r.count } }
+func ask(kind) { if selected != "" { withAnimation(0.2) { confirm = kind } } }
+func close() { withAnimation(0.2) { confirm = "" } }
+func head(key) {
+    withAnimation(0.2) { reversed = sort == key ? !reversed : false; sort = key }
+    emit("sort", key, reversed)
+}
+
+on key(name, modifiers) {
+    if name == "escape" { if confirm != "" { close() } else { withAnimation(0.16) { selected = "" } } }
+}
+
+component NavItem(id, icon, title) {
+    ZStack(alignment: .leading) {
+        if page == id { Rect().fill(.accentSoft).cornerRadius(6).fillWidth().fillHeight().matchedGeometry("nav-pill") }
+        HStack(spacing: 8) {
+            Image(icon).color(page == id ? .accent : .muted).frame(width: 16, height: 16).frame(width: 18, height: 18)
+            Text(title).font(size: 13, weight: .medium).color(.text)
+            Spacer()
+            Text(figure(id)).font(size: 11).monospaced().color(page == id ? .accent : .muted).counter()
+        }.padding(leading: 10, trailing: 8).frame(height: 28)
+    }.fillWidth().frame(height: 28).cornerRadius(6).hoverColor(page == id ? .clear : .fill).animation(0.12).onTap { go(id) }.id("nav-\(id)")
+}
+
+component Section(title) {
+    Text(title).font(size: 11, weight: .semibold).color(.faint).padding(leading: 10, top: 14, bottom: 4).fillWidth()
+}
+
+component Head(key, title, width = 0, right = true) {
+    HStack(spacing: 3) {
+        if right { Spacer() }
+        Text(title).font(size: 11.5, weight: .medium).color(sort == key ? .text : .muted)
+        if sort == key { Image("chevron.down").color(.muted).frame(width: 8, height: 8).rotation(reversed ? 180 : 0).animation(0.2).transition(.fade) }
+        if !right { Spacer() }
+    }.padding(h: 6).frame(width: width > 0 ? width : nil, height: 26).grow(width == 0).cornerRadius(4).hoverColor(.fill).animation(0.12).onTap { head(key) }.id("head-\(key)")
+}
+
+component Cell(value, width, tone = .text) {
+    HStack(spacing: 0) { Spacer(); Text(value).font(size: 12).monospaced().color(tone).lineLimit(1) }.padding(h: 6).frame(width: width)
+}
+
+component Placeholder(title) {
+    VStack(spacing: 0, alignment: .leading) {
+        Text(title).font(size: 17, weight: .bold).padding(h: 20).frame(height: 60)
+        VStack(spacing: 10) {
+            Spacer()
+            Image("hammer").color(.faint).frame(width: 28, height: 28)
+            Text("\(title) is not built in the Loom spike yet").font(size: 13, weight: .medium).color(.muted)
+            Text("The Processes page is the one page ported so far.").font(size: 12).color(.faint)
+            Button("Open Processes") { go("processes") }.background(.accent).color(.accentText).cornerRadius(8).id("open-processes")
+            Spacer()
+        }.fillWidth().grow()
+    }.fillWidth().fillHeight().transition(.fade).id("placeholder-\(title)")
+}
+
+ZStack {
+    HStack(spacing: 0) {
+        VStack(spacing: 0) {
+        VStack(spacing: 1, alignment: .leading) {
+            NavItem(id: "overview", icon: "square.grid.2x2", title: "Overview")
+            NavItem(id: "processes", icon: "list.bullet", title: "Processes")
+            Section(title: "Hardware")
+            NavItem(id: "cpu", icon: "cpu", title: "CPU")
+            NavItem(id: "memory", icon: "memorychip", title: "Memory")
+            NavItem(id: "gpu", icon: "cube", title: "GPU")
+            NavItem(id: "disk", icon: "internaldrive", title: "Disk")
+            NavItem(id: "network", icon: "network", title: "Network")
+            NavItem(id: "energy", icon: "bolt.fill", title: "Energy")
+            Section(title: "System")
+            NavItem(id: "apps", icon: "square.grid.3x3.fill", title: "Apps")
+            NavItem(id: "cleanup", icon: "sparkles", title: "Cleanup")
+            NavItem(id: "about", icon: "laptopcomputer", title: "About This Mac")
+            Spacer()
+            VStack(spacing: 2, alignment: .leading) {
+                Text(machine).font(size: 12, weight: .semibold)
+                Text("\(chip) · Up \(uptime)").font(size: 11).color(.muted)
+            }.padding(h: 8)
+        }.padding(leading: 8, trailing: 8, top: 36, bottom: 8).fillWidth().fillHeight()
+            .glass(radius: 12, tint: "glassTint").border(.separator, 0.5).cornerRadius(12)
+        }.padding(leading: 8, top: 8, bottom: 8).frame(width: 228).fillHeight()
+
+        ZStack {
+            if page == "processes" {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        VStack(spacing: 2, alignment: .leading) {
+                            Text("Processes").font(size: 17, weight: .bold)
+                            Text("\(shownCount) shown in \(groupCount) groups · \(total) in all").font(size: 11.5).color(.muted).counter()
+                        }.grow()
+                        SearchField("Search", text: $query).onChange { emit("query", newValue) }.frame(width: 160, height: 28).background(.card).border(.separator, 1).cornerRadius(8).id("search")
+                        Segments(titles: ["All", "Apps", "Mine", "System"], selected: show, compact: true).onChange { withAnimation(0.2) { show = newValue }; emit("show", newValue) }.frame(width: 268).id("show")
+                        Button("Quit") { ask("quit") }.disabled(selected == "").background(.card).color(.text).border(.separator, 1).cornerRadius(8).id("quit")
+                        Button("Force Quit") { ask("force") }.disabled(selected == "").background(.red).color(.white).cornerRadius(8).id("force-quit")
+                    }.padding(h: 20).frame(height: 60)
+
+                    HStack(spacing: 0) {
+                        Rect().fill(.clear).frame(width: 22, height: 1)
+                        Head(key: "name", title: "Name", right: false)
+                        Head(key: "cpu", title: "% CPU", width: 64)
+                        Head(key: "memory", title: "Memory", width: 128)
+                        Head(key: "threads", title: "Threads", width: 64)
+                        Head(key: "disk", title: "Disk", width: 84)
+                        Head(key: "time", title: "CPU Time", width: 84)
+                        Head(key: "pid", title: "PID", width: 60)
+                        Head(key: "user", title: "User", width: 96, right: false)
+                    }.padding(h: 14)
+                    Rect().fill(.separator).frame(height: 1).fillWidth()
+
+                    if count(rows) == 0 && trim(query) != "" {
+                        VStack(spacing: 8) {
+                            Spacer()
+                            Image("magnifyingglass").color(.faint).frame(width: 26, height: 26)
+                            Text("No Processes Found").font(size: 13, weight: .semibold)
+                            Text("Nothing matches “\(trim(query))”.").font(size: 12).color(.muted)
+                            Spacer()
+                        }.fillWidth().grow().transition(.fade).id("empty")
+                    } else {
+                        ScrollView {
+                            List(spacing: 0) {
+                                for r, i in rows key r.id {
+                                    HStack(spacing: 0) {
+                                        if !r.member && r.count > 1 {
+                                            ZStack { Image("chevron.right").color(.muted).frame(width: 7, height: 9).rotation(r.open ? 90 : 0).animation(0.22) }
+                                                .frame(width: 18, height: 18).cornerRadius(4).hoverColor(.fill2).onTap { emit("toggle", r.group) }.id("chevron-\(r.id)")
+                                        } else {
+                                            Rect().fill(.clear).frame(width: 18, height: 18)
+                                        }
+                                        HStack(spacing: 6) {
+                                            if r.member { Rect().fill(.clear).frame(width: 14, height: 1) }
+                                            Text(r.name).font(size: 12.5).color(r.mine ? .text : .muted).lineLimit(1)
+                                            if !r.member && r.count > 1 {
+                                                Text("\(r.count)").font(size: 10).monospaced().color(.muted).padding(h: 5).frame(height: 15).background(.fill2).cornerRadius(4)
+                                            }
+                                            Spacer()
+                                        }.padding(h: 6).grow()
+                                        Cell(value: r.cpu, width: 64, tone: r.idle ? .faint : .text)
+                                        HStack(spacing: 8) {
+                                            Spacer()
+                                            ZStack(alignment: .trailing) {
+                                                Rect().fill(.sand).frame(width: r.meter, height: 4).cornerRadius(2).animation(duration: 0.45, curve: "easeOut")
+                                            }.frame(width: 36, height: 4)
+                                            Text(r.memory).font(size: 12).monospaced()
+                                        }.padding(h: 6).frame(width: 128)
+                                        Cell(value: r.threads, width: 64)
+                                        Cell(value: r.disk, width: 84, tone: r.busyDisk ? .muted : .faint)
+                                        Cell(value: r.time, width: 84)
+                                        Cell(value: "\(r.pid)", width: 60, tone: .muted)
+                                        Text(r.user).font(size: 12).color(.muted).lineLimit(1).padding(h: 6).frame(width: 96, alignment: .leading)
+                                    }.padding(h: 6).frame(height: 26).fillWidth()
+                                        .background(selected == r.id ? .accentSoft : (i % 2 == 1 ? .alt : .clear)).cornerRadius(6)
+                                        .hoverColor(selected == r.id ? .accentSoft : .fill).animation(0.12)
+                                        .transition("grow@0.96|shrink@0.96")
+                                        .onTap { pick(r) }
+                                        .onDoubleTap { if !r.member && r.count > 1 { emit("toggle", r.group) } }
+                                        .id("row-\(r.id)")
+                                }
+                            }.padding(h: 8)
+                        }.grow().id("list")
+                    }
+
+                    Rect().fill(.separator).frame(height: 1).fillWidth()
+                    HStack(spacing: 14) {
+                        Text("\(shownCount) of \(total) processes").font(size: 11).color(.muted)
+                        Spacer()
+                        Circle().fill(.accent).frame(width: 7, height: 7)
+                        Text("CPU \(cpu)").font(size: 11).monospaced().counter()
+                        Circle().fill(.sand).frame(width: 7, height: 7)
+                        Text("Memory \(memory)").font(size: 11).monospaced().counter()
+                    }.padding(h: 20).frame(height: 28)
+                }.fillWidth().fillHeight().transition(.fade).id("processes")
+            } else if page == "overview" { Placeholder(title: "Overview") }
+            else if page == "cpu" { Placeholder(title: "CPU") }
+            else if page == "memory" { Placeholder(title: "Memory") }
+            else if page == "gpu" { Placeholder(title: "GPU") }
+            else if page == "disk" { Placeholder(title: "Disk") }
+            else if page == "network" { Placeholder(title: "Network") }
+            else if page == "energy" { Placeholder(title: "Energy") }
+            else if page == "apps" { Placeholder(title: "Apps") }
+            else if page == "cleanup" { Placeholder(title: "Cleanup") }
+            else { Placeholder(title: "About This Mac") }
+        }.grow().fillHeight().clip()
+    }.fillWidth().fillHeight().background(.background)
+
+    if confirm != "" {
+        ZStack {
+            Rect().fill(.overlay).fillWidth().fillHeight().onTap { close() }.id("scrim")
+            VStack(spacing: 14, alignment: .leading) {
+                Text(confirm == "force"
+                    ? (selectedCount > 1 ? "Force quit \(selectedName) (\(selectedCount) processes)?" : "Force quit \(selectedName)?")
+                    : (selectedCount > 1 ? "Quit \(selectedName) (\(selectedCount) processes)?" : "Quit \(selectedName)?")).font(size: 15, weight: .semibold)
+                Text(confirm == "force" ? "It stops at once. Unsaved changes are lost." : "An app is asked to quit, as Quit in its menu does. Other processes get a terminate signal and can lose unsaved work.")
+                    .font(size: 12.5).color(.muted).lineLimit(4)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") { close() }.background(.fill2).color(.text).cornerRadius(8).id("cancel")
+                    Button(confirm == "force" ? "Force Quit" : "Quit") { emit("quit", selected, confirm == "force"); withAnimation(0.2) { confirm = ""; selected = "" } }
+                        .background(confirm == "force" ? .red : .accent).color(.white).cornerRadius(8).id("confirm")
+                }
+            }.padding(20).frame(width: 380).background(.card).cornerRadius(18).border(.separator, 0.5)
+                .shadow(color: .black, radius: 24, y: 10, opacity: 0.18).transition(.pop).id("dialog")
+        }.fillWidth().fillHeight().transition(.fade).id("confirm-layer")
+    }
+
+    if toast != "" {
+        VStack {
+            Spacer()
+            HStack(spacing: 8) {
+                Image("checkmark.circle.fill").color(.lime).frame(width: 14, height: 14)
+                Text(toast).font(size: 12.5, weight: .medium)
+            }.padding(h: 14, v: 9).background(.card).cornerRadius(999).border(.separator, 0.5)
+                .shadow(color: .black, radius: 14, y: 6, opacity: 0.14).margin(bottom: 44)
+        }.fillWidth().fillHeight().transition(.fade).animation(duration: 0.25, curve: "easeOut").id("toast")
+    }
+}.fillWidth().fillHeight()

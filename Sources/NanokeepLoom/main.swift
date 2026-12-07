@@ -4,98 +4,210 @@ import LoomCore
 import LoomUI
 
 let arguments = CommandLine.arguments
-let measureSeconds = arguments.firstIndex(of: "--measure").flatMap { arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil }
+func argument(_ flag: String) -> String? {
+    arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+}
+let measureSeconds = argument("--measure").flatMap(Int.init)
+let shotPath = argument("--shot")
+let startPage = argument("--page")
+let forcedAppearance = argument("--appearance")
 let windowSize = NSSize(width: 1100, height: 720)
 
-func bytes(_ count: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .memory)
-}
-
-func rows(_ samples: [ProcessSample], ownUID: UInt32) -> Value {
-    let sorted = samples.sorted { $0.memory > $1.memory }
-    let most = Double(max(1, sorted.first?.memory ?? 1))
-    let dash = "–"
-    return .list(sorted.map { sample in
-        [
-            "id": .int(Int(sample.pid)),
-            "pid": .int(Int(sample.pid)),
-            "name": .string(sample.name),
-            "user": .string(sample.user),
-            "mine": .bool(sample.uid == ownUID),
-            "cpu": .string(sample.known ? String(format: "%.1f", sample.cpu) : dash),
-            "idle": .bool(sample.cpu < 0.05),
-            "memory": .string(sample.known ? bytes(sample.memory) : dash),
-            "meter": .double(48 * Double(sample.memory) / most),
-            "threads": .string(sample.known ? "\(sample.threads)" : dash),
-        ]
-    })
-}
-
-guard let url = Bundle.module.url(forResource: "Processes", withExtension: "loom"),
+guard let url = Bundle.module.url(forResource: "Nanokeep", withExtension: "loom"),
       let source = try? String(contentsOf: url, encoding: .utf8)
 else {
-    FileHandle.standardError.write(Data("nanokeep-loom: Processes.loom is missing\n".utf8))
+    FileHandle.standardError.write(Data("nanokeep-loom: Nanokeep.loom is missing\n".utf8))
     exit(1)
 }
 
-let app = NSApplication.shared
-app.setActivationPolicy(measureSeconds == nil ? .regular : .accessory)
-let beforeWindow = ownFootprint()
-let document = try LoomCompiler.compile(source)
-let origin = measureSeconds == nil ? NSPoint(x: 200, y: 200) : NSPoint(x: -12000, y: -12000)
-let window = NSWindow(contentRect: NSRect(origin: origin, size: windowSize), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-window.title = "nanokeep (Loom)"
-window.isReleasedWhenClosed = false
-let view = LoomView(document: document, theme: .light, frame: NSRect(origin: .zero, size: windowSize))
-window.contentView = view
-window.orderFrontRegardless()
-
-let sampler = Sampler()
-let ownUID = getuid()
-let queue = DispatchQueue(label: "nanokeep.sampler", qos: .utility)
-var steady: [UInt64] = []
-var tick = 0
-
-func publish(_ samples: [ProcessSample]) {
-    view.publish("procs", rows(samples, ownUID: ownUID))
-    view.publish("total", .int(samples.count))
-    view.publish("cpu", .string(String(format: "%.1f%%", samples.reduce(0) { $0 + $1.cpu })))
-    view.publish("memory", .string(bytes(samples.reduce(0) { $0 + $1.memory })))
-    view.updateNow()
+func uptimeText(_ seconds: Int) -> String {
+    let minutes = seconds / 60
+    if minutes < 60 { return "\(minutes)m" }
+    if minutes < 24 * 60 { return "\(minutes / 60)h \(minutes % 60)m" }
+    return "\(minutes / (24 * 60))d \((minutes / 60) % 24)h"
 }
 
-func sample() {
-    queue.async {
-        let samples = sampler.read()
-        DispatchQueue.main.async {
-            publish(samples)
-            tick += 1
-            guard let seconds = measureSeconds else { return }
-            if tick > 3 { steady.append(ownFootprint().now) }
-            if tick >= seconds {
-                let end = ownFootprint()
-                let floor = steady.min() ?? end.now
-                let mean = steady.isEmpty ? Double(end.now) : Double(steady.reduce(0, +)) / Double(steady.count)
-                print(String(format: "{\"before_window_mb\": %.2f, \"idle_mb\": %.2f, \"idle_mean_mb\": %.2f, \"peak_mb\": %.2f, \"processes\": %d}",
-                             Double(beforeWindow.now) / 1_048_576, Double(floor) / 1_048_576, mean / 1_048_576, Double(end.peak) / 1_048_576, samples.count))
-                exit(0)
+final class Controller {
+    let view: LoomView
+    let sampler = Sampler()
+    let ownUID = getuid()
+    let ownPID = getpid()
+    let boot = bootTime()
+    let queue = DispatchQueue(label: "nanokeep.sampler", qos: .utility)
+    var options = TableOptions()
+    var table = Table()
+    var expanded: Set<String> = []
+    var samples: [ProcessSample] = []
+    var system = SystemSample(cpu: 0, memoryUsed: 0, memoryTotal: 0)
+    var toastClear: DispatchWorkItem?
+
+    init(view: LoomView) {
+        self.view = view
+        options.uid = ownUID
+        view.onEmit = { [weak self] name, values in self?.handle(name, values) }
+        view.publish("machine", .string(Host.current().localizedName ?? "Mac"))
+        view.publish("chip", .string(sysctlString("machdep.cpu.brand_string") ?? "Mac"))
+    }
+
+    func sample(then done: (() -> Void)? = nil) {
+        queue.async {
+            let (samples, system) = self.sampler.read()
+            DispatchQueue.main.async {
+                self.samples = samples
+                self.system = system
+                self.publish()
+                done?()
             }
+        }
+    }
+
+    func publish() {
+        table.build(samples, options)
+        view.publish("rows", table.rows(expanded: expanded, uid: ownUID))
+        view.publish("total", .int(samples.count))
+        view.publish("shownCount", .int(table.shown))
+        view.publish("groupCount", .int(table.groups.count))
+        view.publish("cpu", .string(String(format: "%.1f%%", system.cpu)))
+        view.publish("memory", .string(bytes(system.memoryUsed)))
+        view.publish("cpuShare", .string(String(format: "%.0f%%", system.cpu)))
+        let share = Double(system.memoryUsed) / Double(max(1, system.memoryTotal)) * 100
+        view.publish("memoryShare", .string(String(format: "%.0f%%", share)))
+        view.publish("uptime", .string(uptimeText(Int(Date().timeIntervalSince1970) - boot)))
+        view.updateNow()
+    }
+
+    func handle(_ name: String, _ values: [Value]) {
+        switch (name, values.first) {
+        case let ("query", .string(text)?):
+            options.query = text
+        case let ("show", .int(index)?):
+            options.show = Show(rawValue: index) ?? .mine
+        case let ("sort", .string(key)?):
+            options.sort = Sort(rawValue: key) ?? .memory
+            if values.count > 1, case let .bool(reversed) = values[1] { options.reversed = reversed }
+        case let ("toggle", .string(key)?):
+            if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
+        case let ("quit", .string(id)?):
+            var force = false
+            if values.count > 1, case let .bool(flag) = values[1] { force = flag }
+            quit(id, force: force)
+        default:
+            return
+        }
+        publish()
+    }
+
+    func quit(_ id: String, force: Bool) {
+        let targets: [ProcessSample]
+        var title: String
+        if id.hasPrefix("p:"), let pid = Int32(id.dropFirst(2)), let found = samples.first(where: { $0.pid == pid }) {
+            targets = [found]
+            title = found.name
+        } else if id.hasPrefix("g:"), let group = table.group(String(id.dropFirst(2))) {
+            targets = group.members
+            title = group.name
+        } else {
+            return
+        }
+        var failed = 0
+        for target in targets {
+            if target.pid == ownPID || target.uid != ownUID {
+                failed += 1
+                continue
+            }
+            if !force, !target.bundle.isEmpty, let app = NSRunningApplication(processIdentifier: target.pid) {
+                if !app.terminate() { failed += 1 }
+            } else if kill(target.pid, force ? SIGKILL : SIGTERM) != 0, errno != ESRCH {
+                failed += 1
+            }
+        }
+        if failed > 0 {
+            title = targets.count == 1 ? "Couldn't quit \(title)" : "Couldn't quit \(failed) of \(targets.count)"
+        } else {
+            title = force ? "Force quit \(title)" : "Asked to quit \(title)"
+        }
+        showToast(title)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.sample() }
+    }
+
+    func showToast(_ text: String) {
+        toastClear?.cancel()
+        view.publish("toast", .string(text))
+        let clear = DispatchWorkItem { [weak self] in
+            self?.view.publish("toast", .string(""))
+            self?.view.updateNow()
+        }
+        toastClear = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: clear)
+    }
+}
+
+final class AppearanceObserver: NSObject {
+    let view: LoomView
+    var observation: NSKeyValueObservation?
+
+    init(view: LoomView) {
+        self.view = view
+        super.init()
+        observation = NSApp.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] app, _ in
+            guard let self, forcedAppearance == nil else { return }
+            self.view.theme = nanokeepTheme(for: app.effectiveAppearance)
         }
     }
 }
 
-if let index = arguments.firstIndex(of: "--shot"), arguments.indices.contains(index + 1) {
-    let path = arguments[index + 1]
+let app = NSApplication.shared
+app.setActivationPolicy(measureSeconds == nil && shotPath == nil ? .regular : .accessory)
+let beforeWindow = ownFootprint()
+let document = try LoomCompiler.compile(source)
+let origin = measureSeconds == nil && shotPath == nil ? NSPoint(x: 160, y: 140) : NSPoint(x: -12000, y: -12000)
+let window = NSWindow(contentRect: NSRect(origin: origin, size: windowSize), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+window.title = "nanokeep"
+window.titleVisibility = .hidden
+window.titlebarAppearsTransparent = true
+window.isMovableByWindowBackground = true
+window.minSize = NSSize(width: 860, height: 520)
+window.isReleasedWhenClosed = false
+let initialTheme = forcedAppearance == "dark" ? nanokeepDark : forcedAppearance == "light" ? nanokeepLight : nanokeepTheme(for: NSApp.effectiveAppearance)
+var initialState: [String: Value] = [:]
+if let startPage { initialState["page"] = .string(startPage) }
+let view = LoomView(document: document, theme: initialTheme, initialState: initialState, frame: NSRect(origin: .zero, size: windowSize))
+window.contentView = view
+window.orderFrontRegardless()
+if measureSeconds == nil, shotPath == nil { app.activate() }
+
+let controller = Controller(view: view)
+let appearance = AppearanceObserver(view: view)
+var steady: [UInt64] = []
+var tick = 0
+
+func step() {
+    controller.sample {
+        tick += 1
+        guard let seconds = measureSeconds else { return }
+        if tick > 3 { steady.append(ownFootprint().now) }
+        if tick >= seconds {
+            let end = ownFootprint()
+            let floor = steady.min() ?? end.now
+            let mean = steady.isEmpty ? Double(end.now) : Double(steady.reduce(0, +)) / Double(steady.count)
+            print(String(format: "{\"before_window_mb\": %.2f, \"idle_mb\": %.2f, \"idle_mean_mb\": %.2f, \"peak_mb\": %.2f, \"processes\": %d}",
+                         Double(beforeWindow.now) / 1_048_576, Double(floor) / 1_048_576, mean / 1_048_576, Double(end.peak) / 1_048_576, controller.samples.count))
+            exit(0)
+        }
+    }
+}
+
+if let shotPath {
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
         let capture = Process()
         capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        capture.arguments = ["-x", "-o", "-l\(window.windowNumber)", path]
+        capture.arguments = ["-x", "-o", "-l\(window.windowNumber)", shotPath]
         try? capture.run()
         capture.waitUntilExit()
         exit(capture.terminationStatus)
     }
 }
 
-sample()
-Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in sample() }
+step()
+Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in step() }
 app.run()

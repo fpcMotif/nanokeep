@@ -1,0 +1,66 @@
+test "the sidebar switches pages" {
+    expect(element("processes").exists)
+    tap("nav-cpu")
+    expect(state("page") == "cpu")
+    expect(element("placeholder-CPU").exists && !element("processes").exists)
+    tap("open-processes")
+    expect(state("page") == "processes")
+}
+
+test "a column head sorts, and a second tap reverses" {
+    tap("head-cpu")
+    expect(state("sort") == "cpu" && !state("reversed"))
+    expectEvent("sort", args: ["cpu", false])
+    tap("head-cpu")
+    expect(state("reversed"))
+    expectEvent("sort", args: ["cpu", true])
+    tap("head-name")
+    expect(state("sort") == "name" && !state("reversed"))
+}
+
+test "the filter and the search reach the host" {
+    select("show", 0)
+    expect(state("show") == 0)
+    expectEvent("show", args: [0])
+    type("search", "saf")
+    expectEvent("query", args: ["saf"])
+}
+
+test "the chevron asks the host to expand a group" {
+    expect(element("chevron-g:canary").exists && !element("chevron-g:Safari").exists)
+    tap("chevron-g:canary")
+    expectEvent("toggle", args: ["canary"])
+}
+
+test "quit needs a selection and a confirmation" {
+    expect(element("quit").disabled && element("force-quit").disabled)
+    tap("row-g:Safari")
+    expect(state("selected") == "g:Safari" && !element("quit").disabled)
+    tap("quit")
+    expect(element("dialog").exists && contains(element("dialog").text, "Quit Safari?"))
+    tap("confirm")
+    expectEvent("quit", args: ["g:Safari", false])
+    expect(!element("dialog").exists && state("selected") == "")
+}
+
+test "force quit names the process count, and escape cancels" {
+    tap("row-g:canary")
+    tap("force-quit")
+    expect(contains(element("dialog").text, "Force quit canary (2 processes)?"))
+    key("escape")
+    expect(!element("dialog").exists && state("selected") == "g:canary")
+    expectEvent("quit", count: 0)
+    key("escape")
+    expect(state("selected") == "")
+}
+
+test "member rows show under an open group" {
+    scenario("expanded")
+    expect(element("row-p:245").exists && element("row-p:301").exists)
+    expect(!element("chevron-p:245").exists)
+}
+
+test "a search with no match shows the empty state" {
+    scenario("empty-search")
+    expect(element("empty").exists && !element("list").exists)
+}

@@ -15,7 +15,8 @@ let package = Package(
                 .product(name: "LoomCore", package: "Loom"),
                 .product(name: "LoomUI", package: "Loom"),
             ],
-            resources: [.copy("Processes.loom")]
+            exclude: ["Nanokeep.test.loom", "Nanokeep.mock.json"],
+            resources: [.copy("Nanokeep.loom")]
         ),
     ]
 )
