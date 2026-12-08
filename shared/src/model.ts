@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema"
 
 export const Show = Schema.Literals(["all", "apps", "mine", "system"])
 
-export const Sort = Schema.Literals(["name", "cpu", "memory", "threads", "cpuTime", "pid", "user"])
+export const Sort = Schema.Literals(["name", "cpu", "memory", "threads", "disk", "cpuTime", "pid", "user"])
 
 export const Range = Schema.Literals(["1m", "5m", "15m", "1h"])
 export type Range = typeof Range.Type
@@ -22,7 +22,9 @@ export const Process = Schema.Struct({
   cpu: Schema.Number,
   memory: Schema.Number,
   threads: Schema.Number,
-  cpuTime: Schema.Number
+  cpuTime: Schema.Number,
+  disk: Schema.Number,
+  bundle: Schema.String
 })
 export type Process = typeof Process.Type
 
@@ -57,7 +59,7 @@ export const Machine = Schema.Struct({
   }),
   net: Schema.Struct({
     down: Schema.Number, up: Schema.Number, received: Schema.Number, sent: Schema.Number,
-    interfaces: Schema.Array(Schema.String)
+    interfaces: Schema.Array(Schema.Struct({ name: Schema.String, address: Schema.String }))
   }),
   power: Schema.Struct({
     apps: Schema.Number, source: Schema.String, battery: Schema.optional(Schema.Number), charging: Schema.Boolean,
@@ -122,9 +124,13 @@ export function ago(epochSeconds: number, now: number): string {
   return `${Math.floor(days / 365)} yr ago`
 }
 
-export type ProcessRow = {
-  pid: number; name: string; user: string; cpu: string; memory: string; threads: string; cpuTime: string; heavy: boolean
+type ProcessFigures = {
+  pid: number; name: string; user: string; cpu: string; memory: string; threads: string; disk: string; cpuTime: string; heavy: boolean
 }
+
+export type ProcessRow =
+  | ({ kind: "group"; id: string; count: number; expanded: boolean } & ProcessFigures)
+  | ({ kind: "process"; id: string; member: boolean } & ProcessFigures)
 
 type Filters = { query: string; show: typeof Show.Type; sort: typeof Sort.Type; reversed: boolean }
 
@@ -133,6 +139,7 @@ const comparators: globalThis.Record<typeof Sort.Type, (a: Process, b: Process) 
   cpu: (a, b) => b.cpu - a.cpu,
   memory: (a, b) => b.memory - a.memory,
   threads: (a, b) => b.threads - a.threads,
+  disk: (a, b) => b.disk - a.disk,
   cpuTime: (a, b) => b.cpuTime - a.cpuTime,
   pid: (a, b) => a.pid - b.pid,
   user: (a, b) => a.user.localeCompare(b.user) || b.memory - a.memory
@@ -145,19 +152,51 @@ const showPredicates: globalThis.Record<typeof Show.Type, (p: Process) => boolea
   system: p => !p.mine
 }
 
-export function processRows(processes: readonly Process[], f: Filters): ProcessRow[] {
+const groupKey =(p: Process): string => p.bundle || p.name
+
+const figures = (p: Process): ProcessFigures => ({
+  pid: p.pid, name: p.name, user: p.user,
+  cpu: p.cpu.toFixed(1), memory: bytes(p.memory), threads: String(p.threads),
+  disk: p.disk >= 1 ? rate(p.disk) : "0", cpuTime: clock(p.cpuTime),
+  heavy: p.memory >= 1e9
+})
+
+const sumGroup = (key: string, members: readonly [Process, ...Process[]]): Process => ({
+  ...members[0],
+  name: key,
+  cpu: members.reduce((n, p) => n + p.cpu, 0),
+  memory: members.reduce((n, p) => n + p.memory, 0),
+  threads: members.reduce((n, p) => n + p.threads, 0),
+  disk: members.reduce((n, p) => n + p.disk, 0),
+  cpuTime: members.reduce((n, p) => n + p.cpuTime, 0)
+})
+
+export function processRows(processes: readonly Process[], f: Filters, expanded: readonly string[]): ProcessRow[] {
   const query = f.query.trim().toLowerCase()
   const order = comparators[f.sort]
+  const compare = (a: Process, b: Process) => f.reversed ? order(b, a) : order(a, b)
   const matchesShow = showPredicates[f.show]
-  return [...processes]
-    .filter(matchesShow)
-    .filter(p => query === "" || p.name.toLowerCase().includes(query) || String(p.pid) === query)
-    .sort((a, b) => f.reversed ? order(b, a) : order(a, b))
-    .map(p => ({
-      pid: p.pid, name: p.name, user: p.user,
-      cpu: p.cpu.toFixed(1), memory: bytes(p.memory), threads: String(p.threads), cpuTime: clock(p.cpuTime),
-      heavy: p.memory >= 1e9
-    }))
+  const matchesQuery = (p: Process) =>
+    query === "" || p.name.toLowerCase().includes(query) || p.bundle.toLowerCase().includes(query) || String(p.pid) === query
+  const byKey = new Map<string, Process[]>()
+  for (const p of processes) {
+    if (!matchesShow(p) || !matchesQuery(p)) continue
+    const key = groupKey(p)
+    const members = byKey.get(key)
+    if (members) members.push(p)
+    else byKey.set(key, [p])
+  }
+  const groups = [...byKey].map(([key, members]) => {
+    const sorted = members.sort(compare) as [Process, ...Process[]]
+    return { key, members: sorted, total: sumGroup(key, sorted) }
+  })
+  return groups.sort((a, b) => compare(a.total, b.total)).flatMap(({ key, members, total }): ProcessRow[] => {
+    const process = (p: Process, member: boolean): ProcessRow => ({ kind: "process", id: `p:${p.pid}`, member, ...figures(p) })
+    if (members.length === 1) return [process(members[0], false)]
+    const open = expanded.includes(key)
+    const head: ProcessRow = { kind: "group", id: `g:${key}`, count: members.length, expanded: open, ...figures(total) }
+    return open ? [head, ...members.map(p => process(p, true))] : [head]
+  })
 }
 
 export type SidebarItem = { page: string; title: string; icon: string; tint: string; figure: string; section: string }

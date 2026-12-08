@@ -12,7 +12,7 @@ export type Confirm = { title: string; message: string; action: string; destruct
 
 export type Column = { key: string; title: string; width?: number; numeric: boolean }
 
-export type Row = { id: string; cells: string[]; tone?: string }
+export type Row = { id: string; cells: string[]; tone?: string; level?: number; expanded?: boolean; badge?: string }
 
 export const decodeOutcome = Schema.decodeUnknownSync(QuitOutcome)
 

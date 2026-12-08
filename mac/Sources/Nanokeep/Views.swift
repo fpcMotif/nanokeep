@@ -705,11 +705,28 @@ struct DataRowView: View, Equatable {
         HStack(spacing: 12) {
             ForEach(columns.indices, id: \.self) { i in
                 let column = columns[i]
-                Text(i < row.cells.count ? row.cells[i] : "")
-                    .lineLimit(1)
-                    .monospacedDigit()
-                    .foregroundStyle(selected ? Color.white : row.tone == column.key ? Color.orange : Color.primary)
-                    .tableCell(column)
+                HStack(spacing: 6) {
+                    if i == 0, let level = row.level {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(row.expanded == true ? 90 : 0))
+                            .opacity(row.expanded == nil ? 0 : 0.6)
+                            .frame(width: 12)
+                            .padding(.leading, CGFloat(level) * 18)
+                    }
+                    Text(i < row.cells.count ? row.cells[i] : "")
+                        .lineLimit(1)
+                        .monospacedDigit()
+                        .foregroundStyle(selected ? Color.white : row.tone == column.key ? Color.orange : Color.primary)
+                    if i == 0, let badge = row.badge {
+                        Text(badge)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(selected ? Color.white : Color.secondary)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                    }
+                }
+                .tableCell(column)
             }
         }
         .padding(.horizontal, 12)

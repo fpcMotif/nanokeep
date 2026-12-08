@@ -14,7 +14,7 @@ export const Filters = Schema.Struct({
 export const ProcessListMessage = UiSchema.TaggedEnum({
   Sampled: { processes: Schema.Array(Process) },
   ClickedSort: { key: Schema.String },
-  ClickedRow: { pid: Schema.Option(Schema.Number) }
+  ClickedRow: { id: Schema.String }
 })
 
 export const ProcessListEvents = UiSchema.TaggedEnum({
@@ -26,20 +26,29 @@ export const ProcessListEvents = UiSchema.TaggedEnum({
 export const ProcessListLogic = Component.define({
   name: "ProcessList",
   props: Filters,
-  model: Schema.Struct({ processes: Schema.Array(Process) }),
+  model: Schema.Struct({ processes: Schema.Array(Process), expanded: Schema.Array(Schema.String) }),
   message: ProcessListMessage,
   events: ProcessListEvents
 }).logic({
-  init: () => ({ processes: [] }),
+  init: () => ({ processes: [], expanded: [] }),
   update: {
     Sampled: ($, { processes }) => {
       const gone = Option.exists($.props.selected, selectedPid => !processes.some(p => p.pid === selectedPid))
-      const next = $.set({ processes })
+      const next = $.set({ ...$.model, processes })
       return gone ? next.emit(ProcessListEvents.Deselected()) : next
     },
     ClickedSort: ($, { key }) => Schema.is(Sort)(key) ? $.emit(ProcessListEvents.Sorted({ sort: key })) : $.model,
-    ClickedRow: ($, { pid: maybePid }) => {
-      const maybeHit = Option.flatMap(maybePid, pid => Array.findFirst($.model.processes, p => p.pid === pid))
+    ClickedRow: ($, { id }) => {
+      if (id.startsWith("g:")) {
+        const key = id.slice(2)
+        const expanded = $.model.expanded.includes(key)
+          ? $.model.expanded.filter(k => k !== key)
+          : [...$.model.expanded, key]
+        return $.evolve({ expanded })
+      }
+      const maybeHit = id.startsWith("p:")
+        ? Array.findFirst($.model.processes, p => String(p.pid) === id.slice(2))
+        : Option.none()
       return $.emit(Option.match(maybeHit, {
         onNone: () => ProcessListEvents.Deselected(),
         onSome: hit => ProcessListEvents.Selected({ pid: hit.pid, name: hit.name })

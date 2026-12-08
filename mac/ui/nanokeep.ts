@@ -3,7 +3,7 @@ import { component, start } from "effect-swiftui"
 import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import { Machine, Process, Range, Show, processRows, rangeSeconds, sidebar, uptime } from "nanokeep-shared/model"
+import { Machine, Process, Range, Show, bytes, processRows, rangeSeconds, sidebar, uptime } from "nanokeep-shared/model"
 import { NanokeepLogic, NanokeepMessage as Message } from "nanokeep-shared/nanokeep"
 import { dashboard } from "nanokeep-shared/pages"
 import { ProcessListLogic, ProcessListMessage, ProcessesMessage, ProcessesPageLogic } from "nanokeep-shared/processes"
@@ -21,6 +21,7 @@ const processColumns: Column[] = [
   { key: "cpu", title: "% CPU", width: 70, numeric: true },
   { key: "memory", title: "Memory", width: 90, numeric: true },
   { key: "threads", title: "Threads", width: 70, numeric: true },
+  { key: "disk", title: "Disk", width: 90, numeric: true },
   { key: "cpuTime", title: "CPU Time", width: 90, numeric: true },
   { key: "pid", title: "PID", width: 70, numeric: true },
   { key: "user", title: "User", width: 110, numeric: false }
@@ -28,21 +29,28 @@ const processColumns: Column[] = [
 
 const ProcessList = component(ProcessListLogic).make({
   view: (h, model) => {
-    const rows = processRows(model.processes, h.props)
+    const rows = processRows(model.processes, h.props, model.expanded)
+    const shown = rows.reduce((n, r) => n + (r.kind === "group" ? r.count : r.member ? 0 : 1), 0)
+    const groups = rows.filter(r => r.kind === "group").length
+    const cpu = model.processes.reduce((n, p) => n + p.cpu, 0)
+    const memory = model.processes.reduce((n, p) => n + p.memory, 0)
     return h.stack.children(
       ProcessSampler<typeof ProcessListMessage.Type>({ live: h.props.live, interval: 2 },
         sample => ProcessListMessage.Sampled({ processes: decodeProcesses(sample) })),
       DataTable<typeof ProcessListMessage.Type>({
         columns: processColumns, sort: h.props.sort, reversed: h.props.reversed,
-        selected: Option.getOrNull(Option.map(h.props.selected, String)),
+        selected: Option.getOrNull(Option.map(h.props.selected, pid => `p:${pid}`)),
         rows: rows.map(r => ({
-          id: String(r.pid), cells: [r.name, r.cpu, r.memory, r.threads, r.cpuTime, String(r.pid), r.user],
-          ...(r.heavy ? { tone: "memory" } : {})
+          id: r.id, cells: [r.name, r.cpu, r.memory, r.threads, r.disk, r.cpuTime, String(r.pid), r.user],
+          ...(r.heavy ? { tone: "memory" } : {}),
+          ...(r.kind === "group"
+            ? { level: 0, expanded: r.expanded, badge: String(r.count) }
+            : { level: r.member ? 1 : 0 })
         })),
-        footer: `${rows.length} of ${model.processes.length} processes`
+        footer: `${shown} of ${model.processes.length} processes in ${groups} groups · CPU ${cpu.toFixed(1)}% · Memory ${bytes(memory)}`
       }, e => {
         if (e.action === "sort" && e.key) return ProcessListMessage.ClickedSort({ key: e.key })
-        if (e.action === "select") return ProcessListMessage.ClickedRow({ pid: e.key ? Option.some(Number(e.key)) : Option.none() })
+        if (e.action === "select") return ProcessListMessage.ClickedRow({ id: e.key ?? "" })
         return undefined
       })
     )

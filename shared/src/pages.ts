@@ -219,6 +219,13 @@ function memory(m: Machine, c: Context): Section[] {
         { label: "Cached", value: bytes(m.memory.cached) },
         { label: "Swap", value: bytes(m.memory.swapUsed), note: `of ${bytes(m.memory.swapTotal)}` }
       ]),
+      { kind: "segments", segments: [
+        { label: "App", value: bytes(m.memory.app), fraction: m.memory.app / t, color: tint.memory },
+        { label: "Wired", value: bytes(m.memory.wired), fraction: m.memory.wired / t, color: tint.wired },
+        { label: "Compressed", value: bytes(m.memory.compressed), fraction: m.memory.compressed / t, color: tint.compressed },
+        { label: "Cached", value: bytes(m.memory.cached), fraction: m.memory.cached / t, color: "#8e8e93" },
+        { label: "Free", value: bytes(m.memory.free), fraction: m.memory.free / t, color: "#d1d1d6" }
+      ] },
       memoryChart(m, c.range)
     ]),
     section("breakdown", "Breakdown", "chart.pie", tint.memory, 3, [{
@@ -311,8 +318,8 @@ function network(m: Machine, c: Context): Section[] {
     ]),
     section("interfaces", "Interfaces", "point.3.connected.trianglepath.dotted", tint.network, 6, [
       Array.match(m.net.interfaces, {
-        onEmpty: () => ({ kind: "text" as const, text: "No interface is up." }),
-        onNonEmpty: items => ({ kind: "list" as const, items: items.map(name => ({ name, value: "Up" })) })
+        onEmpty: () => ({ kind: "text" as const, text: "No interface is connected." }),
+        onNonEmpty: items => ({ kind: "rows" as const, rows: items.map(i => ({ label: i.name, value: i.address })) })
       })
     ])
   ]
@@ -395,7 +402,7 @@ export function dashboard(page: string, maybeMachine: Option.Option<Machine>, c:
     memory: () => build("Memory", m => `${bytes(m.memory.total)} unified memory`, memory),
     gpu: () => build("GPU", m => `${m.gpu.cores}-core GPU`, gpu),
     disk: () => build("Disk", m => `${m.disk.volume.name} · ${m.disk.volume.format}`, disk),
-    network: () => build("Network", m => m.net.interfaces.join(", "), network),
+    network: () => build("Network", m => m.net.interfaces.map(i => i.name).join(", "), network),
     energy: () => build("Energy", m => `On ${m.power.source}`, energy),
     about: () => build("About This Mac", m => `${m.about.os} · ${m.about.build}`, about, false)
   }
