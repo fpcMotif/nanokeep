@@ -19,8 +19,15 @@ state memoryShare = ""
 state machine = "Mac"
 state chip = ""
 state uptime = ""
+state gpuShare = ""
+state diskRate = ""
+state netRate = ""
+state range = 3
+state paused = false
+state overview = ["tiles": [], "inUse": "", "types": [], "appMemory": "", "apps": [], "power": "", "energy": []]
 
-func figure(id) = id == "processes" ? "\(total)" : id == "cpu" ? cpuShare : id == "memory" ? memoryShare : ""
+func figure(id) = id == "processes" ? "\(total)" : id == "cpu" ? cpuShare : id == "memory" ? memoryShare : id == "gpu" ? gpuShare : id == "disk" ? diskRate : id == "network" ? netRate : ""
+func tone(id) = id == "memory" || id == "disk" || id == "app" ? .sand : id == "network" || id == "compressed" ? .lime : id == "energy" ? .yellow : id == "cached" ? .muted : id == "free" ? .track : .accent
 func go(id) { withAnimation(0.32) { page = id } }
 func pick(r) { withAnimation(0.16) { selected = r.id; selectedName = r.name; selectedCount = r.member ? 1 : r.count } }
 func ask(kind) { if selected != "" { withAnimation(0.2) { confirm = kind } } }
@@ -75,6 +82,118 @@ component Placeholder(title) {
             Spacer()
         }.fillWidth().grow()
     }.fillWidth().fillHeight().transition(.fade).id("placeholder-\(title)")
+}
+
+component PageHeader(title, subtitle) {
+    HStack(spacing: 10) {
+        VStack(spacing: 2, alignment: .leading) {
+            Text(title).font(size: 17, weight: .bold)
+            Text(subtitle).font(size: 11.5).color(.muted).lineLimit(1)
+        }.grow()
+        Segments(titles: ["1m", "5m", "15m", "1h"], selected: range, compact: true).onChange { withAnimation(0.2) { range = newValue }; emit("range", newValue) }.frame(width: 200).id("range")
+        ZStack { Image(paused ? "play.fill" : "pause.fill").color(.text).frame(width: 11, height: 11) }
+            .frame(width: 30, height: 30).background(.fill2).cornerRadius(15).hoverColor(.fill).animation(0.12)
+            .onTap { paused = !paused; emit("pause", paused) }.id("pause")
+    }.padding(h: 20).frame(height: 60)
+}
+
+component Stat(label, value) {
+    VStack(spacing: 3, alignment: .leading) {
+        Text(label).font(size: 11.5).color(.muted).lineLimit(1)
+        Text(value).font(size: 13, weight: .semibold).monospaced().lineLimit(1).counter()
+    }.grow()
+}
+
+component CardHead(icon, id, title, note = "") {
+    HStack(spacing: 8) {
+        Image(icon).color(tone(id)).frame(width: 14, height: 14)
+        Text(title).font(size: 13, weight: .semibold)
+        Spacer()
+        Text(note).font(size: 11.5).color(.muted).counter()
+    }
+}
+
+component Tile(t) {
+    VStack(spacing: 12, alignment: .leading) {
+        HStack(spacing: 8) {
+            Image(t.icon).color(tone(t.id)).frame(width: 14, height: 14)
+            Text(t.title).font(size: 13, weight: .semibold)
+            Spacer()
+            Image("chevron.right").color(.muted).frame(width: 7, height: 11)
+        }
+        VStack(spacing: 2, alignment: .leading) {
+            Text(t.label).font(size: 11.5).color(.muted).lineLimit(1)
+            HStack(spacing: 3, alignment: .firstBaseline) {
+                Text(t.value).font(size: 30, weight: .bold).counter()
+                Text(t.unit).font(size: 14, weight: .medium).color(.muted)
+            }
+        }
+        HStack(spacing: 8) { for s in slice(t.stats, 0, 3) key s.label { Stat(label: s.label, value: s.value) } }
+        HStack(spacing: 2, alignment: .bottom) {
+            for v, i in slice(t.bars, 0, 36) key i { Rect().fill(tone(t.id)).frame(height: max(2, v * 36)).grow().cornerRadius(1).animation(duration: 0.4, curve: "easeOut") }
+        }.padding(6).frame(height: 48).fillWidth().background(tone(t.id), opacity: 0.08).cornerRadius(8)
+    }.padding(14).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5)
+        .hoverColor(.fill).animation(0.12).onTap { go(t.id) }.id("tile-\(t.id)")
+}
+
+component ShareRow(r, id) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 8) {
+            Text(r.name).font(size: 12.5).lineLimit(1)
+            Spacer()
+            Text(r.value).font(size: 12).monospaced().color(.muted).counter()
+        }
+        ZStack(alignment: .leading) {
+            Rect().fill(tone(id), opacity: 0.14).fillWidth().frame(height: 4).cornerRadius(2)
+            Rect().fill(tone(id)).frame(width: "\(max(1, r.share * 100))%", height: 4).cornerRadius(2).animation(duration: 0.45, curve: "easeOut")
+        }.fillWidth()
+    }.id("share-\(r.id)")
+}
+
+component Panel(id) {
+    VStack(spacing: 12, alignment: .leading) { content; Spacer() }
+        .padding(14).fillWidth().fillHeight().background(.card).cornerRadius(14).border(.separator, 0.5).id(id)
+}
+
+component OverviewPage() {
+    VStack(spacing: 0) {
+        PageHeader(title: "Overview", subtitle: machine)
+        ScrollView {
+            VStack(spacing: 14) {
+                Grid(columns: 3, spacing: 14) { for t in slice(overview.tiles, 0, 6) key t.id { Tile(t: t) } }
+                HStack(spacing: 14, alignment: .top) {
+                    Panel(id: "memory-types") {
+                        CardHead(icon: "memorychip", id: "memory", title: "Memory by Type", note: "\(overview.inUse) in use")
+                        HStack(spacing: 2) { for m in slice(overview.types, 0, 5) key m.id { Rect().fill(tone(m.id)).grow(max(0.001, m.share)).frame(height: 10).animation(duration: 0.45, curve: "easeOut") } }.cornerRadius(5).clip()
+                        for m in slice(overview.types, 0, 5) key m.id {
+                            HStack(spacing: 8) {
+                                Circle().fill(tone(m.id)).frame(width: 7, height: 7)
+                                Text(m.name).font(size: 12.5)
+                                Spacer()
+                                Text(m.value).font(size: 12).monospaced().color(.muted).counter()
+                            }.id("type-\(m.id)")
+                        }
+                    }
+                    Panel(id: "memory-apps") {
+                        CardHead(icon: "square.grid.2x2", id: "memory", title: "Memory by App", note: "\(overview.appMemory) in all")
+                        for r in slice(overview.apps, 0, 5) key r.id { ShareRow(r: r, id: "memory") }
+                    }
+                    Panel(id: "energy-apps") {
+                        CardHead(icon: "bolt.fill", id: "energy", title: "Energy by App", note: "\(overview.power) in all")
+                        for r in slice(overview.energy, 0, 4) key r.id { ShareRow(r: r, id: "energy") }
+                    }
+                }
+                HStack(spacing: 14) {
+                    ZStack { Image("sparkles").color(.accent).frame(width: 17, height: 17) }.frame(width: 36, height: 36).background(.accentSoft).cornerRadius(8)
+                    VStack(spacing: 2, alignment: .leading) {
+                        Text("Cleanup hasn't looked yet").font(size: 14, weight: .semibold)
+                        Text("Caches, logs, package caches, developer data, temporary files, installers and the Trash").font(size: 12).color(.muted).lineLimit(1)
+                    }.grow()
+                    Button("Scan") { emit("scan"); go("cleanup") }.background(.accent).color(.accentText).cornerRadius(8).id("scan")
+                }.padding(14).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).id("cleanup-card")
+            }.padding(leading: 20, trailing: 20, bottom: 20)
+        }.grow().id("overview-scroll")
+    }.fillWidth().fillHeight().transition(.fade).id("overview")
 }
 
 ZStack {
@@ -192,7 +311,7 @@ ZStack {
                         Text("Memory \(memory)").font(size: 11).monospaced().counter()
                     }.padding(h: 20).frame(height: 28)
                 }.fillWidth().fillHeight().transition(.fade).id("processes")
-            } else if page == "overview" { Placeholder(title: "Overview") }
+            } else if page == "overview" { OverviewPage() }
             else if page == "cpu" { Placeholder(title: "CPU") }
             else if page == "memory" { Placeholder(title: "Memory") }
             else if page == "gpu" { Placeholder(title: "GPU") }

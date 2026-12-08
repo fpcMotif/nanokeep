@@ -22,6 +22,7 @@ struct Group {
     var threads: Int32 = 0
     var disk: Double = 0
     var timeNanoseconds: UInt64 = 0
+    var power: Double = 0
     var known = false
 }
 
@@ -80,6 +81,7 @@ struct Table {
             group.threads += sample.threads
             group.disk += sample.diskRate
             group.timeNanoseconds += sample.cpuTimeNanoseconds
+            group.power += sample.power
             group.known = group.known || sample.known
             group.pid = min(group.pid, sample.pid)
             byKey[key] = group

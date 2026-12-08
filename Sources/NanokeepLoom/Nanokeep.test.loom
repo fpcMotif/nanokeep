@@ -64,3 +64,35 @@ test "a search with no match shows the empty state" {
     scenario("empty-search")
     expect(element("empty").exists && !element("list").exists)
 }
+
+test "an overview tile opens its page" {
+    scenario("overview")
+    expect(element("tile-cpu").exists && element("tile-energy").exists && !element("placeholder-Overview").exists)
+    expect(contains(element("tile-memory").text, "20.3"))
+    tap("tile-gpu")
+    expect(state("page") == "gpu")
+}
+
+test "the range and the pause reach the host" {
+    scenario("overview")
+    select("range", 0)
+    expect(state("range") == 0)
+    expectEvent("range", args: [0])
+    tap("pause")
+    expect(state("paused"))
+    expectEvent("pause", args: [true])
+}
+
+test "the overview breaks memory and energy down" {
+    scenario("overview")
+    scroll(600, id: "overview-scroll")
+    expect(element("type-wired").exists && element("share-m:canary").exists && element("share-e:test").exists)
+}
+
+test "the cleanup card starts a scan on the Cleanup page" {
+    scenario("overview")
+    scroll(600, id: "overview-scroll")
+    tap("scan")
+    expectEvent("scan")
+    expect(state("page") == "cleanup")
+}

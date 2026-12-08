@@ -38,7 +38,13 @@ final class Controller {
     var table = Table()
     var expanded: Set<String> = []
     var samples: [ProcessSample] = []
-    var system = SystemSample(cpu: 0, memoryUsed: 0, memoryTotal: 0)
+    let metrics = MetricsSampler()
+    var reading = MachineReading()
+    var history = History()
+    var everyone = Table()
+    var range = 3
+    var paused = false
+    let chip = sysctlString("machdep.cpu.brand_string") ?? "Mac"
     var toastClear: DispatchWorkItem?
 
     init(view: LoomView) {
@@ -46,32 +52,56 @@ final class Controller {
         options.uid = ownUID
         view.onEmit = { [weak self] name, values in self?.handle(name, values) }
         view.publish("machine", .string(Host.current().localizedName ?? "Mac"))
-        view.publish("chip", .string(sysctlString("machdep.cpu.brand_string") ?? "Mac"))
+        view.publish("chip", .string(chip))
     }
 
     func sample(then done: (() -> Void)? = nil) {
+        if paused {
+            done?()
+            return
+        }
         queue.async {
-            let (samples, system) = self.sampler.read()
+            let samples = self.sampler.read()
+            let reading = self.metrics.read()
             DispatchQueue.main.async {
                 self.samples = samples
-                self.system = system
+                self.reading = reading
+                self.record()
                 self.publish()
                 done?()
             }
         }
     }
 
+    func record() {
+        let memory = reading.memory
+        history.append(HistoryPoint(
+            time: ProcessInfo.processInfo.systemUptime,
+            cpu: reading.cpu,
+            memory: Double(memory.used) / Double(max(1, memory.total)) * 100,
+            gpu: reading.gpu,
+            disk: reading.diskRead + reading.diskWrite,
+            network: reading.netIn + reading.netOut,
+            power: samples.reduce(0) { $0 + $1.power }
+        ))
+    }
+
     func publish() {
         table.build(samples, options)
+        everyone.build(samples, TableOptions(show: .all, uid: ownUID))
+        let memory = reading.memory
         view.publish("rows", table.rows(expanded: expanded, uid: ownUID))
         view.publish("total", .int(samples.count))
         view.publish("shownCount", .int(table.shown))
         view.publish("groupCount", .int(table.groups.count))
-        view.publish("cpu", .string(String(format: "%.1f%%", system.cpu)))
-        view.publish("memory", .string(bytes(system.memoryUsed)))
-        view.publish("cpuShare", .string(String(format: "%.0f%%", system.cpu)))
-        let share = Double(system.memoryUsed) / Double(max(1, system.memoryTotal)) * 100
-        view.publish("memoryShare", .string(String(format: "%.0f%%", share)))
+        view.publish("cpu", .string(String(format: "%.1f%%", reading.cpu)))
+        view.publish("memory", .string(bytes(memory.used)))
+        view.publish("cpuShare", .string(percent(reading.cpu)))
+        view.publish("memoryShare", .string(percent(Double(memory.used) / Double(max(1, memory.total)) * 100)))
+        view.publish("gpuShare", .string(percent(reading.gpu)))
+        view.publish("diskRate", .string(rate(reading.diskRead + reading.diskWrite)))
+        view.publish("netRate", .string(rate(reading.netIn + reading.netOut)))
+        view.publish("overview", overviewValue(OverviewInput(reading: reading, history: history, range: range, chip: chip, groups: everyone.groups)))
         view.publish("uptime", .string(uptimeText(Int(Date().timeIntervalSince1970) - boot)))
         view.updateNow()
     }
@@ -85,6 +115,10 @@ final class Controller {
         case let ("sort", .string(key)?):
             options.sort = Sort(rawValue: key) ?? .memory
             if values.count > 1, case let .bool(reversed) = values[1] { options.reversed = reversed }
+        case let ("range", .int(index)?):
+            range = index
+        case let ("pause", .bool(flag)?):
+            paused = flag
         case let ("toggle", .string(key)?):
             if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
         case let ("quit", .string(id)?):
