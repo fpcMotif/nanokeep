@@ -11,7 +11,8 @@
   },
   "dependencies": {
     "effect": "4.2.0",
-    "effect-swiftui": "github:tanvesh01/effect-swiftui#46b051178aeb078e9150c15fcb0e8054c8d3d854"
+    "effect-swiftui": "github:tanvesh01/effect-swiftui#46b051178aeb078e9150c15fcb0e8054c8d3d854",
+    "nanokeep-shared": "workspace:*"
   },
   "devDependencies": {
     "@effect/platform-node": "4.2.0",

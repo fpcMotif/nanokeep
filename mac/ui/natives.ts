@@ -1,7 +1,8 @@
 import { defineNativeContainer, defineNativeView } from "effect-swiftui"
 import * as Schema from "effect/Schema"
-import type { Dashboard as DashboardProps } from "./pages"
-import type { SidebarItem } from "./model"
+import { QuitOutcome, type QuitRequest, type RemovalRequest } from "nanokeep-shared/contract"
+import type { SidebarItem } from "nanokeep-shared/model"
+import type { Dashboard as DashboardProps } from "nanokeep-shared/pages"
 
 export type ToolbarEvent = { action: string; value?: string }
 
@@ -13,23 +14,9 @@ export type Column = { key: string; title: string; width?: number; numeric: bool
 
 export type Row = { id: string; cells: string[]; tone?: string }
 
-export const RemovalItem = Schema.Struct({ path: Schema.String, forever: Schema.Boolean, bytes: Schema.Number })
-
-export const Worktree = Schema.Struct({ repo: Schema.String, path: Schema.String, bytes: Schema.Number })
-
-export const RemovalRequest = Schema.Struct({ id: Schema.Number, items: Schema.Array(RemovalItem), worktrees: Schema.Array(Worktree) })
-export type RemovalRequest = typeof RemovalRequest.Type
-
-export const RemovalOutcome = Schema.Struct({ id: Schema.Number, moved: Schema.Number, deleted: Schema.Number, failed: Schema.Number })
-export type RemovalOutcome = typeof RemovalOutcome.Type
-
-export const QuitRequest = Schema.Struct({ id: Schema.Number, pid: Schema.Number, name: Schema.String, force: Schema.Boolean })
-
-export const QuitOutcome = Schema.Struct({ id: Schema.Number, ok: Schema.Boolean, message: Schema.String })
-
 export const decodeOutcome = Schema.decodeUnknownSync(QuitOutcome)
 
-export const Quitter = defineNativeView<{ request: typeof QuitRequest.Type | null }, unknown>("Quitter")
+export const Quitter = defineNativeView<{ request: QuitRequest | null }, unknown>("Quitter")
 
 export const PageSlot = defineNativeContainer<{ visible: boolean }>("PageSlot")
 

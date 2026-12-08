@@ -1,16 +1,16 @@
 import "effect-swiftui/runtime"
-import * as UiSchema from "effect/ui/UiSchema"
 import { component, start } from "effect-swiftui"
-import * as Array from "effect/Array"
 import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
+import { Machine, Process, Range, Show, processRows, rangeSeconds, sidebar, uptime } from "nanokeep-shared/model"
+import { NanokeepLogic, NanokeepMessage as Message } from "nanokeep-shared/nanokeep"
+import { dashboard } from "nanokeep-shared/pages"
+import { ProcessListLogic, ProcessListMessage, ProcessesMessage, ProcessesPageLogic } from "nanokeep-shared/processes"
 import { AppsPage } from "./apps"
 import { CleanupPage } from "./cleanup"
-import { Machine, Process, Range, Show, Sort, processRows, rangeSeconds, sidebar, uptime } from "./model"
 import * as Native from "./natives"
 import { type Column, DataTable, Dashboard, MachineSampler, PageSlot, PageToolbar, ProcessSampler, Shell } from "./natives"
-import { dashboard } from "./pages"
 
 const decodeMachine = Schema.decodeUnknownSync(Machine)
 
@@ -26,46 +26,7 @@ const processColumns: Column[] = [
   { key: "user", title: "User", width: 110, numeric: false }
 ]
 
-const Filters = Schema.Struct({
-  query: Schema.String, show: Show, sort: Sort, reversed: Schema.Boolean,
-  selected: Schema.Option(Schema.Number), live: Schema.Boolean
-})
-
-const ProcessListMessage = UiSchema.TaggedEnum({
-  Sampled: { processes: Schema.Array(Process) },
-  ClickedSort: { key: Schema.String },
-  ClickedRow: { pid: Schema.Option(Schema.Number) }
-})
-
-const ProcessListEvents = UiSchema.TaggedEnum({
-  Sorted: { sort: Sort },
-  Selected: { pid: Schema.Number, name: Schema.String },
-  Deselected: {}
-})
-
-const ProcessList = component({
-  name: "ProcessList",
-  props: Filters,
-  model: Schema.Struct({ processes: Schema.Array(Process) }),
-  message: ProcessListMessage,
-  events: ProcessListEvents
-}).make({
-  init: () => ({ processes: [] }),
-  update: {
-    Sampled: ($, { processes }) => {
-      const gone = Option.exists($.props.selected, selectedPid => !processes.some(p => p.pid === selectedPid))
-      const next = $.set({ processes })
-      return gone ? next.emit(ProcessListEvents.Deselected()) : next
-    },
-    ClickedSort: ($, { key }) => Schema.is(Sort)(key) ? $.emit(ProcessListEvents.Sorted({ sort: key })) : $.model,
-    ClickedRow: ($, { pid: maybePid }) => {
-      const maybeHit = Option.flatMap(maybePid, pid => Array.findFirst($.model.processes, p => p.pid === pid))
-      return $.emit(Option.match(maybeHit, {
-        onNone: () => ProcessListEvents.Deselected(),
-        onSome: hit => ProcessListEvents.Selected({ pid: hit.pid, name: hit.name })
-      }))
-    }
-  },
+const ProcessList = component(ProcessListLogic).make({
   view: (h, model) => {
     const rows = processRows(model.processes, h.props)
     return h.stack.children(
@@ -88,65 +49,7 @@ const ProcessList = component({
   }
 })
 
-const ProcessesMessage = UiSchema.TaggedEnum({
-  Searched: { query: Schema.String },
-  ChoseShow: { show: Show },
-  SortedBy: { sort: Sort },
-  SelectedProcess: { pid: Schema.Number, name: Schema.String },
-  DeselectedProcess: {},
-  RequestedQuit: { force: Schema.Boolean },
-  ConfirmedQuit: {},
-  CanceledQuit: {},
-  QuitFinished: { outcome: Native.QuitOutcome }
-})
-type ProcessesMessage = typeof ProcessesMessage.Type
-
-const ProcessesPage = component({
-  name: "ProcessesPage",
-  props: Schema.Struct({ live: Schema.Boolean, visible: Schema.Boolean, total: Schema.Number }),
-  model: Schema.Struct({
-    query: Schema.String, show: Show, sort: Sort, reversed: Schema.Boolean,
-    selected: Schema.Option(Schema.Struct({ pid: Schema.Number, name: Schema.String })),
-    confirm: Schema.Option(Schema.Struct({ force: Schema.Boolean })),
-    quit: Schema.Option(Native.QuitRequest), quits: Schema.Number, notice: Schema.String
-  }),
-  message: ProcessesMessage
-}).make({
-  init: () => ({
-    query: "", show: "mine", sort: "memory", reversed: false,
-    selected: Option.none(), confirm: Option.none(), quit: Option.none(), quits: 0, notice: ""
-  }),
-  update: {
-    Searched: ($, { query }) => $.evolve({ query }),
-    ChoseShow: ($, { show }) => $.evolve({ show }),
-    SortedBy: ($, { sort }) => sort === $.model.sort
-      ? $.evolve({ reversed: !$.model.reversed })
-      : $.evolve({ sort, reversed: false }),
-    SelectedProcess: ($, { pid, name }) => $.evolve({ selected: Option.some({ pid, name }), confirm: Option.none() }),
-    DeselectedProcess: $ => $.evolve({ selected: Option.none(), confirm: Option.none() }),
-    RequestedQuit: ($, { force }) => Option.isSome($.model.selected) && Option.isNone($.model.quit)
-      ? $.evolve({ confirm: Option.some({ force }) })
-      : $.model,
-    CanceledQuit: $ => $.evolve({ confirm: Option.none() }),
-    ConfirmedQuit: $ => {
-      if (Option.isSome($.model.quit)) return $.evolve({ confirm: Option.none() })
-      return Option.match(Option.all([$.model.selected, $.model.confirm]), {
-        onNone: () => $.evolve({ confirm: Option.none() }),
-        onSome: ([selected, confirm]) => {
-          const id = $.model.quits + 1
-          return $.evolve({
-            confirm: Option.none(),
-            quits: id,
-            notice: "",
-            quit: Option.some({ id, ...selected, force: confirm.force })
-          })
-        }
-      })
-    },
-    QuitFinished: ($, { outcome }) => Option.exists($.model.quit, q => q.id === outcome.id)
-      ? $.evolve({ quit: Option.none(), notice: outcome.message })
-      : $.model
-  },
+const ProcessesPage = component(ProcessesPageLogic).make({
   view: (h, model) => {
     const canQuit = Option.isSome(model.selected) && Option.isNone(model.quit)
     const maybeConfirm = h.props.visible
@@ -198,45 +101,7 @@ const ProcessesPage = component({
   }
 })
 
-const pages = ["overview", "processes", "cpu", "memory", "gpu", "disk", "network", "energy", "apps", "cleanup", "about"]
-
-const Message = UiSchema.TaggedEnum({
-  Navigated: { page: Schema.String },
-  Sampled: { machine: Machine },
-  ChangedLive: { live: Schema.Boolean },
-  ChangedRange: { range: Range },
-  ToggledSerial: {},
-  CountedApps: { count: Schema.Number },
-  FoundClean: { bytes: Schema.Number }
-})
-type Message = typeof Message.Type
-
-export const Nanokeep = component({
-  name: "Nanokeep",
-  model: Schema.Struct({
-    page: Schema.String,
-    live: Schema.Boolean,
-    range: Range,
-    showSerial: Schema.Boolean,
-    machine: Schema.Option(Machine),
-    appsCount: Schema.Option(Schema.Number),
-    cleanBytes: Schema.Option(Schema.Number)
-  }),
-  message: Message
-}).make({
-  init: () => ({
-    page: "overview", live: true, range: "1m", showSerial: false,
-    machine: Option.none(), appsCount: Option.none(), cleanBytes: Option.none()
-  }),
-  update: {
-    Navigated: ($, { page }) => pages.includes(page) ? $.evolve({ page }) : $.model,
-    ChangedLive: ($, { live }) => $.evolve({ live }),
-    ChangedRange: ($, { range }) => $.evolve({ range }),
-    ToggledSerial: $ => $.evolve({ showSerial: !$.model.showSerial }),
-    Sampled: ($, { machine }) => $.evolve({ machine: Option.some(machine) }),
-    CountedApps: ($, { count }) => $.evolve({ appsCount: Option.some(count) }),
-    FoundClean: ($, { bytes }) => $.evolve({ cleanBytes: Option.some(bytes) })
-  },
+export const Nanokeep = component(NanokeepLogic).make({
   view: (h, model) => {
     const maybeMachine = model.machine
     const onDashboard = (e: { action: string; value?: string }): Message | undefined => Match.value(e.action).pipe(
