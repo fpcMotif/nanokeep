@@ -1,7 +1,7 @@
 // traits-ignore-file read-time-and-randomness-through-effect: CleanupBody.view formats relative age labels synchronously; update reads time via Clock.
-import * as Command from "@effect/ui/Command"
-import * as Component from "@effect/ui/Component"
-import * as UiSchema from "@effect/ui/UiSchema"
+import * as Command from "effect/ui/Command"
+import * as Component from "effect/ui/Component"
+import * as UiSchema from "effect/ui/UiSchema"
 import { component } from "effect-swiftui"
 import * as Array from "effect/Array"
 import * as Clock from "effect/Clock"

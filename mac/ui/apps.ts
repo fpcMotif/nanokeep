@@ -1,5 +1,5 @@
 // traits-ignore-file read-time-and-randomness-through-effect: AppList.view formats relative lastOpened age synchronously from Swift AppScanner snapshots.
-import * as UiSchema from "@effect/ui/UiSchema"
+import * as UiSchema from "effect/ui/UiSchema"
 import { component } from "effect-swiftui"
 import * as Array from "effect/Array"
 import * as Match from "effect/Match"

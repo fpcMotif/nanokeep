@@ -1,5 +1,5 @@
 import "effect-swiftui/runtime"
-import * as UiSchema from "@effect/ui/UiSchema"
+import * as UiSchema from "effect/ui/UiSchema"
 import { component, start } from "effect-swiftui"
 import * as Array from "effect/Array"
 import * as Match from "effect/Match"
