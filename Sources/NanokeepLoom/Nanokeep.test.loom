@@ -89,6 +89,66 @@ test "the overview breaks memory and energy down" {
     expect(element("type-wired").exists && element("share-m:canary").exists && element("share-e:test").exists)
 }
 
+test "cleanup scans from its idle card" {
+    scenario("cleanup-idle")
+    expect(element("category-caches").exists && !element("select-caches").exists && !element("clean").exists)
+    tap("cleanup-scan")
+    expectEvent("scan")
+}
+
+test "a found cleanup chooses, opens, keeps and cleans" {
+    scenario("cleanup")
+    expect(element("item-/u/Library/Caches/org.example").exists && !element("select-trash").exists)
+    tap("select-logs")
+    expectEvent("cleanup-select", args: ["logs"])
+    tap("open-caches")
+    expectEvent("cleanup-open", args: ["caches"])
+    swipe("item-/u/Library/Caches/org.example", "skip")
+    expectEvent("cleanup-skip", args: ["/u/Library/Caches/org.example"])
+    tap("clean")
+    expect(contains(element("dialog").text, "Clean 1.6 MB?"))
+    expectEvent("clean", count: 0)
+    tap("confirm")
+    expectEvent("clean")
+    expect(!element("dialog").exists)
+}
+
+test "the apps table sorts and searches through the host" {
+    scenario("apps")
+    expect(element("app-Safari").exists && element("app-Drafts").exists)
+    tap("app-head-size")
+    expect(state("appSort") == "size" && !state("appReversed"))
+    expectEvent("apps-sort", args: ["size", false])
+    type("app-search", "saf")
+    expectEvent("apps-query", args: ["saf"])
+}
+
+test "uninstall needs a selection and moves the app to the Trash" {
+    scenario("apps")
+    expect(element("uninstall").disabled)
+    tap("app-Safari")
+    expect(!element("uninstall").disabled)
+    tap("uninstall")
+    expect(contains(element("dialog").text, "Move Safari to the Trash?"))
+    tap("confirm")
+    expectEvent("uninstall", args: ["/Applications/Safari.app"])
+    expect(state("appSelected") == "")
+}
+
+test "an app row swipes to Show in Finder or Move to Trash" {
+    scenario("apps")
+    swipe("app-Drafts", "reveal")
+    expectEvent("reveal", args: ["/Applications/Drafts.app"])
+    swipe("app-Drafts", "trash")
+    expect(element("dialog").exists && state("appSelected") == "/Applications/Drafts.app")
+    expectEvent("uninstall", count: 0)
+}
+
+test "no apps shows the empty state" {
+    scenario("apps-empty")
+    expect(element("apps-empty").exists && !element("apps-list").exists)
+}
+
 test "the cleanup card starts a scan on the Cleanup page" {
     scenario("overview")
     scroll(600, id: "overview-scroll")

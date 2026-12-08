@@ -51,6 +51,22 @@
       {"id": "p:301", "group": "canary", "member": true, "name": "Google Chrome Canary Helper", "count": 1, "open": false, "cpu": "1.5", "idle": false, "memory": "1.3 GB", "meter": 9, "threads": "944", "disk": "0", "busyDisk": false, "time": "3:14.13", "pid": 301, "user": "f", "mine": true}
     ]}},
     "empty-search": {"state": {"rows": [], "query": "zzz", "shownCount": 0}},
-    "overview": {"state": {"page": "overview"}}
+    "overview": {"state": {"page": "overview"}},
+    "cleanup-idle": {"state": {"page": "cleanup", "cleanup": {"phase": "idle", "doing": "", "found": "", "badge": "", "summary": "Not scanned yet", "chosen": "0 B", "chosenCount": 0, "bars": [], "rows": [
+      {"id": "c:caches", "header": true, "category": "caches", "title": "Caches", "desc": "Apps make them again as they need them", "note": "Open apps may rebuild some of them right away.", "icon": "archivebox", "selected": true, "open": false, "empty": true, "skipped": false, "size": "–", "files": "–", "modified": "–"}
+    ]}}},
+    "cleanup": {"state": {"page": "cleanup", "cleanup": {"phase": "found", "doing": "", "found": "2.5 MB", "badge": "2.5 MB", "summary": "2.5 MB to clean · Just now", "chosen": "1.6 MB", "chosenCount": 2,
+      "bars": [{"id": "caches", "title": "Caches", "value": "1.6 MB", "share": 0.3}, {"id": "logs", "title": "Logs", "value": "4.1 KB", "share": 0.1}, {"id": "free", "title": "Free", "value": "212 GB", "share": 0.6}],
+      "rows": [
+        {"id": "c:caches", "header": true, "category": "caches", "title": "Caches", "desc": "Apps make them again as they need them", "note": "Open apps may rebuild some of them right away.", "icon": "archivebox", "selected": true, "open": true, "empty": false, "skipped": false, "size": "1.6 MB", "files": "1", "modified": "Just now"},
+        {"id": "i:/u/Library/Caches/org.example", "header": false, "category": "caches", "title": "org.example", "desc": "/u/Library/Caches/org.example", "note": "", "icon": "", "selected": true, "open": false, "empty": false, "skipped": false, "size": "1.6 MB", "files": "1", "modified": "Just now"},
+        {"id": "c:logs", "header": true, "category": "logs", "title": "Logs", "desc": "Apps' logs and crash reports", "note": "Crash reports you have not sent go too.", "icon": "doc.text", "selected": true, "open": false, "empty": false, "skipped": false, "size": "4.1 KB", "files": "1", "modified": "Just now"},
+        {"id": "c:trash", "header": true, "category": "trash", "title": "Trash", "desc": "Deleted for good", "note": "What is in the Trash is deleted for good.", "icon": "trash", "selected": false, "open": false, "empty": true, "skipped": false, "size": "–", "files": "–", "modified": "–"}
+      ]}}},
+    "apps": {"state": {"page": "apps", "apps": {"loaded": true, "loading": false, "count": 2, "summary": "2 apps · 1.2 GB", "rows": [
+      {"id": "/Applications/Safari.app", "name": "Safari", "version": "26.0", "size": "420 MB", "kind": "Apple silicon", "opened": "Just now", "source": "Other"},
+      {"id": "/Applications/Drafts.app", "name": "Drafts", "version": "55.0.2", "size": "102 MB", "kind": "Universal", "opened": "5d ago", "source": "App Store"}
+    ]}}},
+    "apps-empty": {"state": {"page": "apps", "apps": {"loaded": true, "loading": false, "count": 0, "summary": "0 apps · 0 B", "rows": []}}}
   }
 }

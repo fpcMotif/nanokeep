@@ -44,6 +44,8 @@ final class Controller {
     var everyone = Table()
     var range = 3
     var paused = false
+    let cleaner = Cleaner()
+    let inventory = Inventory()
     let chip = sysctlString("machdep.cpu.brand_string") ?? "Mac"
     var toastClear: DispatchWorkItem?
 
@@ -103,10 +105,65 @@ final class Controller {
         view.publish("netRate", .string(rate(reading.netIn + reading.netOut)))
         view.publish("overview", overviewValue(OverviewInput(reading: reading, history: history, range: range, chip: chip, groups: everyone.groups)))
         view.publish("uptime", .string(uptimeText(Int(Date().timeIntervalSince1970) - boot)))
+        view.publish("cleanup", cleaner.value(diskFree: reading.diskFree))
+        view.publish("apps", inventory.value())
         view.updateNow()
     }
 
+    func publishCleanup() {
+        view.publish("cleanup", cleaner.value(diskFree: reading.diskFree))
+        view.updateNow()
+    }
+
+    func publishApps() {
+        view.publish("apps", inventory.value())
+        view.updateNow()
+    }
+
+    func handleSystemPages(_ name: String, _ values: [Value]) -> Bool {
+        let first: String? = if case let .string(text)? = values.first { text } else { nil }
+        switch (name, first) {
+        case ("page", "apps"?):
+            if !inventory.loaded { inventory.load { [weak self] in self?.publishApps() } }
+        case ("scan", _):
+            cleaner.scan { [weak self] in self?.publishCleanup() }
+        case ("clean", _):
+            cleaner.clean { [weak self] freed, failed in
+                guard let self else { return }
+                self.showToast(failed > 0 ? "Cleaned \(bytes(freed)), \(failed) items couldn't go" : "Cleaned \(bytes(freed))")
+                self.cleaner.scan { [weak self] in self?.publishCleanup() }
+            }
+        case let ("cleanup-select", id?):
+            if let index = cleaner.categories.firstIndex(where: { $0.spec.id == id }) { cleaner.categories[index].selected.toggle() }
+        case let ("cleanup-open", id?):
+            if let index = cleaner.categories.firstIndex(where: { $0.spec.id == id }) { cleaner.categories[index].open.toggle() }
+        case let ("cleanup-skip", path?):
+            if let index = cleaner.categories.firstIndex(where: { $0.items.contains { $0.path == path } }) {
+                if cleaner.categories[index].skipped.remove(path) == nil { cleaner.categories[index].skipped.insert(path) }
+            }
+        case let ("apps-query", text?):
+            inventory.query = text
+        case let ("apps-sort", key?):
+            inventory.sort = AppSort(rawValue: key) ?? .name
+            if values.count > 1, case let .bool(reversed) = values[1] { inventory.reversed = reversed }
+        case ("reload", _):
+            inventory.load { [weak self] in self?.publishApps() }
+        case let ("uninstall", path?):
+            showToast(inventory.remove(path))
+        case let ("reveal", path?):
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        default:
+            return false
+        }
+        return true
+    }
+
     func handle(_ name: String, _ values: [Value]) {
+        if handleSystemPages(name, values) {
+            publishCleanup()
+            publishApps()
+            return
+        }
         switch (name, values.first) {
         case let ("query", .string(text)?):
             options.query = text
@@ -212,6 +269,7 @@ if measureSeconds == nil, shotPath == nil { app.activate() }
 
 let controller = Controller(view: view)
 let appearance = AppearanceObserver(view: view)
+if let startPage { controller.handle("page", [.string(startPage)]) }
 var steady: [UInt64] = []
 var tick = 0
 
