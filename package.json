@@ -2,5 +2,5 @@
   "name": "nanokeep-effectui",
   "private": true,
   "packageManager": "bun@1.3.14",
-  "workspaces": ["mac", "shared"]
+  "workspaces": ["mac", "shared", "appkit"]
 }
