@@ -202,8 +202,8 @@ pub const Reading = struct {
                 raw.readable = true;
                 raw.start = ru.proc_start_abstime;
                 raw.uuid = ru.uuid;
-                raw.cpu_ticks = ru.user_time + ru.system_time;
-                raw.disk = ru.diskio_bytesread + ru.diskio_byteswritten;
+                raw.cpu_ticks = ru.user_time +| ru.system_time;
+                raw.disk = ru.diskio_bytesread +| ru.diskio_byteswritten;
                 raw.energy = ru.energy_nj;
                 raw.memory = ru.phys_footprint;
                 if (count_threads and proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, @sizeOf(TaskInfo)) == @sizeOf(TaskInfo)) raw.threads = @intCast(@max(0, ti.threadnum));
@@ -301,7 +301,7 @@ pub const Sampler = struct {
             const bnd = k.path[0..k.bundle_len];
             var p: Proc = .{ .pid = raw.pid, .uid = k.uid, .name = nm, .bundle = bnd, .user = k.user };
             if (raw.readable) {
-                const t = raw.cpu_ticks * s.num / s.den;
+                const t = raw.cpu_ticks *| s.num / s.den;
                 p.memory = raw.memory;
                 p.cpu_time_ns = t;
                 p.known = true;

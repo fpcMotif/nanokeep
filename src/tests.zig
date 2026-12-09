@@ -908,6 +908,24 @@ test "a reading taken apart from the sampler applies to the same result as a sam
     try std.testing.expectEqual(@as(u32, 0), s.find(s.self_pid).?.threads);
 }
 
+test "a process whose kernel counters sit at the u64 limit samples without overflowing" {
+    var s: procs.Sampler = .init(gpa, "/");
+    defer s.deinit();
+    var r: procs.Reading = .{ .gpa = gpa };
+    defer r.deinit();
+    r.read(false);
+    for (r.items.items) |*raw| if (raw.pid == s.self_pid) {
+        raw.cpu_ticks = std.math.maxInt(u64);
+        raw.disk = std.math.maxInt(u64);
+        raw.energy = std.math.maxInt(u64);
+    };
+    s.apply(r.items.items, 0);
+    s.apply(r.items.items, 1);
+    const me = s.find(s.self_pid).?;
+    try std.testing.expect(me.known);
+    try std.testing.expect(me.cpu_time_ns > 0);
+}
+
 test "with a reader thread, a tick starts a sample and the main queue finishes it" {
     var a: App = .init(gpa, "/nonexistent-home", "", &.{});
     defer a.deinit();
