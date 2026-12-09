@@ -62,10 +62,10 @@ pub fn legend(c: *ui.Context, color: Hue, title: []const u8) void {
 
 fn digitAdvance(w: ui.Weight) f32 {
     return switch (w) {
-        .regular => 0.59,
+        .thin, .extralight, .light, .regular => 0.59,
         .medium => 0.6,
         .semibold => 0.61,
-        .bold => 0.625,
+        .bold, .extrabold, .black => 0.625,
     };
 }
 

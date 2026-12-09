@@ -454,10 +454,10 @@ pub const Surface = struct {
             self.prev_icons.clearAndFree(self.gpa);
             if (!self.text_dormant) {
                 self.tester.text.deinit();
-                self.tester.text = .{
+                self.tester.text.* = .{
                     .gpa = self.gpa,
                     .db = .init(self.gpa, std.Io.Threaded.global_single_threaded.io()),
-                    .atlas = .{ .gpa = self.gpa, .pixels = &.{}, .size = 0 },
+                    .atlas = .{ .gpa = self.gpa, .pixels = &.{}, .native_pixels = &.{}, .size = 0 },
                     .images = .{ .gpa = self.gpa },
                 };
                 self.text_dormant = true;
@@ -597,7 +597,7 @@ pub const Surface = struct {
         if (self.resting) self.refreshDisplayPrefs();
         if (self.text_dormant) {
             self.tester.text.deinit();
-            self.tester.text = .init(self.gpa);
+            self.tester.text.* = .init(self.gpa);
             self.seedFonts();
             self.tester.text.setScale(self.scale);
             self.text_dormant = false;
@@ -1062,6 +1062,11 @@ pub const Surface = struct {
             .text => "IBeamCursor",
             .resize_left_right => "resizeLeftRightCursor",
             .resize_up_down => "resizeUpDownCursor",
+            .open_hand => "openHandCursor",
+            .closed_hand => "closedHandCursor",
+            .not_allowed => "operationNotAllowedCursor",
+            .crosshair => "crosshairCursor",
+            .custom => "arrowCursor",
         };
         objc.msg(void, objc.msg(objc.Object, objc.class("NSCursor"), name, .{}), "set", .{});
     }
