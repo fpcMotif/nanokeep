@@ -58,6 +58,34 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Run nanokeep").dependOn(&run.step);
 
+    const Journey = struct { label: []const u8, expect: []const u8 };
+    const journeys = [_]Journey{
+        .{ .label = "Overview", .expect = "Memory by Type" },
+        .{ .label = "Processes", .expect = "Force Quit" },
+        .{ .label = "CPU", .expect = "Processor Load" },
+        .{ .label = "Memory", .expect = "Swap" },
+        .{ .label = "GPU", .expect = "Engines" },
+        .{ .label = "Disk", .expect = "Disk Activity" },
+        .{ .label = "Network", .expect = "Network Activity" },
+        .{ .label = "Energy", .expect = "Keeping Awake" },
+        .{ .label = "Apps", .expect = "Uninstall" },
+        .{ .label = "Cleanup", .expect = "Scan" },
+        .{ .label = "About This Mac", .expect = "Hardware" },
+    };
+    const e2e_step = b.step("e2e", "Drive the built macOS app through every page and fail on missing text or leaks");
+    const leak_check = b.addSystemCommand(&.{ "/bin/sh", "-c", "status=0; for f; do if /usr/bin/grep -q leaked \"$f\"; then cat \"$f\"; status=1; fi; done; exit $status", "leak-check" });
+    leak_check.has_side_effects = true;
+    for (journeys) |j| {
+        const drive = b.addRunArtifact(exe);
+        drive.has_side_effects = true;
+        drive.addArg(b.fmt("--nanoui-script=click:{s};live:2.5;move:{s}", .{ j.label, j.expect }));
+        const shot = drive.addPrefixedOutputFileArg("--nanoui-snapshot=", "page.png");
+        drive.expectExitCode(0);
+        leak_check.addFileArg(drive.captureStdErr(.{}));
+        e2e_step.dependOn(&b.addInstallFile(shot, b.fmt("e2e/{s}.png", .{j.label})).step);
+    }
+    e2e_step.dependOn(&leak_check.step);
+
     const bench_nanoui = b.dependency("nanoui", .{ .target = target, .optimize = .ReleaseFast, .portable = true }).module("nanoui");
     const bench = b.addExecutable(.{ .name = "nanokeep-bench", .root_module = b.createModule(.{
         .root_source_file = b.path("src/bench.zig"),
