@@ -1534,6 +1534,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mach2"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1b95cd5421ec55b445b5ae102f5ea0e768de1f82bd3001e11f426c269c3aea"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1628,7 +1637,9 @@ dependencies = [
 name = "nanokeep"
 version = "0.1.0"
 dependencies = [
+ "nanokeep-procs",
  "rune",
+ "rune-kit",
 ]
 
 [[package]]
@@ -1636,6 +1647,7 @@ name = "nanokeep-procs"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "mach2",
 ]
 
 [[package]]
@@ -2713,6 +2725,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=a871093342c4babec12758595aca6344972addff#a871093342c4babec12758595aca6344972addff"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=a871093342c4babec12758595aca6344972addff#a871093342c4babec12758595aca6344972addff"
@@ -2736,6 +2756,18 @@ dependencies = [
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=a871093342c4babec12758595aca6344972addff#a871093342c4babec12758595aca6344972addff"
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=a871093342c4babec12758595aca6344972addff#a871093342c4babec12758595aca6344972addff"
+dependencies = [
+ "icu_normalizer",
+ "rune",
+ "rune-headless",
+ "rune-motion",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "rune-media"
