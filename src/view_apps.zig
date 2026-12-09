@@ -58,7 +58,7 @@ pub fn page(c: *ui.Context, a: *App) void {
         return;
     }
     if (a.app_rows.items.len == 0) {
-        @import("view_card.zig").emptyList(c, "square.grid.3x3.fill", "No Apps Here", "nanokeep looks in the Applications folders. Reload after you install one.");
+        @import("view_card.zig").emptyList(c, "square.grid.3x3", "No Apps Here", "nanokeep looks in the Applications folders. Reload after you install one.");
         return;
     }
     var rows = ui.list(c, .{ .count = a.app_rows.items.len, .row_height = table.row_h, .padding = .{ .left = 8, .right = 8 } });

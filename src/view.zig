@@ -127,11 +127,11 @@ fn sidebar(c: *ui.Context, a: *App) void {
     navItem(c, a, .gpu, "cube", "GPU", c.print("{d:.0}%", .{m.gpu.device}));
     navItem(c, a, .disk, "internaldrive", "Disk", c.print("{s}", .{metrics.rate(&b, m.disk.read + m.disk.write)}));
     navItem(c, a, .network, "network", "Network", c.print("{s}", .{metrics.rate(&b, m.net.in + m.net.out)}));
-    navItem(c, a, .energy, "bolt.fill", "Energy", "");
+    navItem(c, a, .energy, "flame", "Energy", "");
     sectionLabel(c, "System");
-    navItem(c, a, .apps, "square.grid.3x3.fill", "Apps", if (a.inventory.loaded) c.print("{d}", .{a.inventory.apps.items.len}) else "");
+    navItem(c, a, .apps, "square.grid.3x3", "Apps", if (a.inventory.loaded) c.print("{d}", .{a.inventory.apps.items.len}) else "");
     navItem(c, a, .cleanup, "sparkles", "Cleanup", if (a.cleaner.scanned) size(c, a.cleaner.total()) else "");
-    navItem(c, a, .about, "laptopcomputer", "About This Mac", "");
+    navItem(c, a, .about, "desktopcomputer", "About This Mac", "");
     ui.spacer(c);
     const foot = ui.div(c).column().wFull().px(8).gap(2);
     defer foot.end();
@@ -319,7 +319,7 @@ fn overviewIoTiles(c: *ui.Context, a: *App, tiles: *TileRows) void {
     tiles.next(c);
     tile(c, a, &.{
         .page = .energy,
-        .icon = "bolt.fill",
+        .icon = "flame",
         .tint = card.energy_tint,
         .title = "Power",
         .label = "Apps drawing",
@@ -358,7 +358,7 @@ fn overviewSummaryRow(c: *ui.Context, a: *App) void {
         const box = card.half(c);
         defer box.end();
         {
-            const h = card.head(c, "bolt.fill", card.energy_tint, "Energy by App");
+            const h = card.head(c, "flame", card.energy_tint, "Energy by App");
             defer h.end();
             ui.text(c, c.print("{s} in all", .{metrics.watts(&b, sy.power)}), .{ .size = 11.5, .color = c.theme.muted });
         }

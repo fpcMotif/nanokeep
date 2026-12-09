@@ -9,6 +9,7 @@ extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn clock_gettime_nsec_np(clock: c_int) u64;
 
 const CLOCK_MONOTONIC_RAW = 4;
+const reader_drain_steps_max = 60;
 
 pub fn seconds() f64 {
     return @as(f64, @floatFromInt(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))) / std.time.ns_per_s;
@@ -30,6 +31,7 @@ pub fn start(a: *App, app: *nanoui.App) !*surface.Window {
         .height = app_mod.window_h,
         .min_width = app_mod.min_window_w,
         .min_height = app_mod.min_window_h,
+        .visible = !app.flags.hidden,
         .content = .{ .view = .init(a, @import("view.zig").view) },
     });
     a.window = w;
@@ -48,6 +50,30 @@ fn heartbeat(ctx: ?*anyopaque) callconv(.c) void {
     const a: *App = @ptrCast(@alignCast(ctx));
     a.heartbeat(seconds());
     nanoui.objc.dispatchAfter(@as(u64, @intFromFloat(app_mod.hidden_interval)) * std.time.ns_per_s, a, heartbeat);
+}
+
+fn snapshot(a: *App, app: *nanoui.App, path: []const u8) !void {
+    assert(path.len > 0);
+    assert(app.flags.hidden);
+    var waited: f64 = 0;
+    while (waited < app.flags.wait) : (waited += 0.05) nanoui.runFor(0.05);
+    var t: nanoui.ui.Tester = undefined;
+    const size: nanoui.ui.TesterOptions = .{
+        .width = app_mod.window_w,
+        .height = app_mod.window_h,
+        .dark = app.flags.dark,
+    };
+    try t.init(app.gpa, .init(a, @import("view.zig").view), size);
+    defer t.deinit();
+    t.settle(2);
+    try t.runScript(app.flags.script);
+    try t.screenshot(path);
+    for (0..reader_drain_steps_max) |_| {
+        const r = a.reader orelse break;
+        if (!r.busy) break;
+        nanoui.runFor(0.05);
+    }
+    std.debug.print("nanokeep: wrote {s}\n", .{path});
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -70,6 +96,7 @@ pub fn main(init: std.process.Init) !void {
 
     const w = try start(a, app);
     defer w.destroy();
+    if (app.flags.snapshot) |path| return snapshot(a, app, path);
     try app.run();
     assert(app.stopping or app.flags.snapshot != null or app.flags.generate_dir != null);
 }

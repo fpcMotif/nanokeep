@@ -284,7 +284,7 @@ const DirtySet = struct {
     }
 };
 
-const MissingIcon = struct { rect: [4]f32, clip: [4]f32, clip_round: f32, color: [4]f32, name_hash: u64, name: []const u8 };
+const MissingIcon = struct { rect: [4]f32, clip: [4]f32, clip_round: f32, color: [4]f32, name_hash: u64 };
 
 pub const Surface = struct {
     gpa: std.mem.Allocator,
@@ -675,7 +675,7 @@ pub const Surface = struct {
                     }
                     p = pn.parent;
                 }
-                self.cur_icons.append(self.gpa, .{ .rect = .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h }, .clip = clip, .clip_round = clip_round, .color = .{ ic.color.r, ic.color.g, ic.color.b, ic.color.a * n.style.opacity }, .name_hash = std.hash.Wyhash.hash(0, ic.name), .name = ic.name }) catch break;
+                self.cur_icons.append(self.gpa, .{ .rect = .{ n.rect.x, n.rect.y, n.rect.w, n.rect.h }, .clip = clip, .clip_round = clip_round, .color = .{ ic.color.r, ic.color.g, ic.color.b, ic.color.a * n.style.opacity }, .name_hash = std.hash.Wyhash.hash(0, ic.name) }) catch break;
             },
             else => {},
         };
@@ -1770,46 +1770,7 @@ fn drawLights(comptime is16: bool, bytes: []u8, stride: usize, scale: f32, dirty
     }
 }
 
-fn segDist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) f32 {
-    const abx = bx - ax;
-    const aby = by - ay;
-    const d2 = abx * abx + aby * aby;
-    const t = if (d2 > 0) std.math.clamp(((px - ax) * abx + (py - ay) * aby) / d2, 0, 1) else 0;
-    return hypot(px - (ax + t * abx), py - (ay + t * aby));
-}
-fn triDist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) f32 {
-    const d = @min(segDist(px, py, ax, ay, bx, by), @min(segDist(px, py, bx, by, cx, cy), segDist(px, py, cx, cy, ax, ay)));
-    const s1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
-    const s2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
-    const s3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
-    return if ((s1 >= 0 and s2 >= 0 and s3 >= 0) or (s1 <= 0 and s2 <= 0 and s3 <= 0)) -d else d;
-}
-fn iconSdf(name: []const u8, x: f32, y: f32) f32 {
-    if (std.mem.eql(u8, name, "bolt.fill")) return @min(triDist(x, y, 13.5, 2, 5.5, 13, 12.5, 13), triDist(x, y, 18.5, 11, 10.5, 22, 11.5, 11));
-    if (std.mem.eql(u8, name, "exclamationmark.triangle.fill")) return @max(triDist(x, y, 12, 3, 21, 19.5, 3, 19.5), -@min(segDist(x, y, 12, 9.5, 12, 14) - 1.1, hypot(x - 12, y - 16.8) - 1.1));
-    if (std.mem.eql(u8, name, "clock")) return @min(@abs(hypot(x - 12, y - 12) - 8.5) - 0.9, @min(segDist(x, y, 12, 12, 12, 7.2) - 0.9, segDist(x, y, 12, 12, 16, 14) - 0.9));
-    if (std.mem.eql(u8, name, "arrow.down.circle")) return @min(@abs(hypot(x - 12, y - 12) - 8.5) - 0.9, @min(segDist(x, y, 12, 7, 12, 16.5) - 0.9, @min(segDist(x, y, 8.5, 13, 12, 16.5), segDist(x, y, 15.5, 13, 12, 16.5)) - 0.9));
-    if (std.mem.eql(u8, name, "app.fill")) return roundedBox(x - 12, y - 12, 8.5, 8.5, 4);
-    if (std.mem.eql(u8, name, "laptopcomputer")) return @min(@abs(roundedBox(x - 12, y - 10, 8, 5.2, 1.2)) - 0.85, segDist(x, y, 2, 17.5, 22, 17.5) - 1.0);
-    if (std.mem.eql(u8, name, "display") or std.mem.eql(u8, name, "macmini")) {
-        const box = @abs(roundedBox(x - 12, y - 11, 9, if (std.mem.eql(u8, name, "macmini")) 2.6 else 6, 2)) - 0.9;
-        return if (std.mem.eql(u8, name, "macmini")) @min(box, hypot(x - 18, y - 11) - 1) else @min(box, @min(segDist(x, y, 12, 17, 12, 20.5) - 0.9, segDist(x, y, 8, 20.5, 16, 20.5) - 0.9));
-    }
-    if (std.mem.eql(u8, name, "macstudio") or std.mem.eql(u8, name, "macpro.gen3")) return @abs(roundedBox(x - 12, y - 12, 7, if (std.mem.eql(u8, name, "macpro.gen3")) 8.5 else 5.5, 2.2)) - 0.9;
-    if (std.mem.eql(u8, name, "archivebox") or std.mem.eql(u8, name, "shippingbox")) return @min(@abs(roundedBox(x - 12, y - 12.5, 8, 7, 1.8)) - 0.9, @min(segDist(x, y, 4, 8.5, 20, 8.5) - 0.8, segDist(x, y, 9.5, 13, 14.5, 13) - 0.8));
-    if (std.mem.eql(u8, name, "hammer")) return @min(segDist(x, y, 5, 19, 14, 10) - 1.3, segDist(x, y, 10, 6, 17.5, 13.5) - 1.8);
-    if (std.mem.eql(u8, name, "bubble.left.and.bubble.right")) return @min(@abs(roundedBox(x - 9.5, y - 10, 6, 4.5, 2.5)) - 0.85, @abs(roundedBox(x - 15, y - 14.5, 5.5, 4, 2.2)) - 0.85);
-    if (std.mem.eql(u8, name, "lock.shield")) return @min(@abs(roundedBox(x - 12, y - 12, 7.5, 8.5, 3.5)) - 0.9, segDist(x, y, 12, 9.5, 12, 14.5) - 1.0);
-    if (std.mem.eql(u8, name, "externaldrive")) return @min(@abs(roundedBox(x - 12, y - 12, 8.5, 5, 2)) - 0.9, hypot(x - 17, y - 12) - 1.1);
-    if (std.mem.eql(u8, name, "cup.and.saucer.fill")) return @min(roundedBox(x - 11, y - 11, 5.5, 4.5, 2), segDist(x, y, 4, 18, 18, 18) - 1.0);
-    if (std.mem.eql(u8, name, "powerplug.fill")) return @min(roundedBox(x - 12, y - 13, 4.5, 4, 2), @min(segDist(x, y, 9.5, 5, 9.5, 9) - 0.9, segDist(x, y, 14.5, 5, 14.5, 9) - 0.9));
-    if (std.mem.eql(u8, name, "square.grid.3x3.fill")) {
-        var d: f32 = 1e6;
-        inline for ([3]f32{ 6, 12, 18 }) |gy| inline for ([3]f32{ 6, 12, 18 }) |gx| {
-            d = @min(d, roundedBox(x - gx, y - gy, 2.1, 2.1, 0.7));
-        };
-        return d;
-    }
+fn iconSdf(x: f32, y: f32) f32 {
     return @abs(roundedBox(x - 12, y - 12, 7, 7, 2)) - 0.9;
 }
 fn drawFallbackIcon(comptime is16: bool, bytes: []u8, stride: usize, ic: MissingIcon, scale: f32, b: [4]usize) void {
@@ -1825,7 +1786,7 @@ fn drawFallbackIcon(comptime is16: bool, bytes: []u8, stride: usize, ic: Missing
         const ny = (wy - oy) * to24;
         for (b[0]..b[2]) |x| {
             const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
-            var a = ic.color[3] * (1 - smoothstep(-aa, aa, iconSdf(ic.name, (wx - ox) * to24, ny)));
+            var a = ic.color[3] * (1 - smoothstep(-aa, aa, iconSdf((wx - ox) * to24, ny)));
             if (!clip_simple) a *= clipCover(ic.clip, ic.clip_round, wx, wy, inv);
             if (a > 0) blendFloat(is16, bytes, stride, y, x, ic.color[0] * a, ic.color[1] * a, ic.color[2] * a, a);
         }

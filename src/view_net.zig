@@ -90,7 +90,7 @@ pub fn page(c: *ui.Context, a: *App) void {
     const box = card.card(c);
     defer box.end();
     {
-        const h = card.head(c, "point.3.connected.trianglepath.dotted", card.network_tint, "Interfaces");
+        const h = card.head(c, "arrow.triangle.branch", card.network_tint, "Interfaces");
         h.end();
     }
     var list: ?*IfAddrs = null;

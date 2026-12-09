@@ -36,13 +36,13 @@ fn tone(c: *ui.Context, kind: cleaner.Kind) ui.Color {
 
 pub fn iconOf(kind: cleaner.Kind) []const u8 {
     return switch (kind) {
-        .caches => "archivebox",
-        .packages => "shippingbox",
-        .developer => "hammer",
-        .agents => "bubble.left.and.bubble.right",
-        .installers => "arrow.down.circle",
+        .caches => "folder",
+        .packages => "cube",
+        .developer => "wrench.and.screwdriver",
+        .agents => "brain",
+        .installers => "doc",
         .logs => "doc.text",
-        .temporary => "clock",
+        .temporary => "circle.dotted",
         .trash => "trash",
     };
 }
@@ -353,7 +353,7 @@ fn category(c: *ui.Context, a: *App, cat: *cleaner.Category, i: usize, row: usiz
             ui.text(c, spec.desc, .{ .size = 12, .color = th.muted });
         }
         if (cat.found.denied and size == 0 and !pending) {
-            if (ui.button(c, "Allow Full Disk Access", .{ .size = 11.5, .icon = "lock.shield" }).clicked) a.requestAccess();
+            if (ui.button(c, "Allow Full Disk Access", .{ .size = 11.5, .icon = "hand.raised" }).clicked) a.requestAccess();
         } else if (measuring) {
             const s = table.cell(c, w_size + w_files + w_modified, true);
             defer s.end();

@@ -309,7 +309,7 @@ fn memoryBreakdownRow(c: *ui.Context, a: *App) void {
         const box = card.half(c);
         defer box.end();
         {
-            const h = card.head(c, "externaldrive", card.compressed_color, "Swap");
+            const h = card.head(c, "internaldrive", card.compressed_color, "Swap");
             h.end();
         }
         const used = view.size(c, m.swap_used);
@@ -463,7 +463,7 @@ pub fn energyPage(c: *ui.Context, a: *App) void {
             const box = card.half(c);
             defer box.end();
             {
-                const h = card.head(c, "bolt.fill", card.energy_tint, "Energy by App");
+                const h = card.head(c, "flame", card.energy_tint, "Energy by App");
                 defer h.end();
                 ui.text(c, c.print("{s} in all", .{metrics.watts(&b, a.sampler.system.power)}), .{ .size = 11.5, .color = c.theme.muted });
             }
@@ -473,7 +473,8 @@ pub fn energyPage(c: *ui.Context, a: *App) void {
             const box = card.half(c);
             defer box.end();
             {
-                const h = card.head(c, "thermometer.medium", card.energy_tint, "Temperatures");
+                const gauge = "gauge.with.dots.needle.33percent";
+                const h = card.head(c, gauge, card.energy_tint, "Temperatures");
                 h.end();
             }
             if (!m.temps.found) ui.text(c, "This Mac doesn't share its sensors.", .{ .size = 12, .color = c.theme.muted });
@@ -488,7 +489,7 @@ pub fn energyPage(c: *ui.Context, a: *App) void {
             const box = card.half(c);
             defer box.end();
             {
-                const h = card.head(c, "cup.and.saucer.fill", card.energy_tint, "Keeping Awake");
+                const h = card.head(c, "sun.max", card.energy_tint, "Keeping Awake");
                 h.end();
             }
             awake(c, a);
@@ -497,7 +498,7 @@ pub fn energyPage(c: *ui.Context, a: *App) void {
             const box = card.half(c);
             defer box.end();
             {
-                const h = card.head(c, "powerplug.fill", card.energy_tint, "Power Source");
+                const h = card.head(c, "circle.lefthalf.filled", card.energy_tint, "Power Source");
                 h.end();
             }
             card.kv(c, "Drawing from", if (m.power.adapter) "Power Adapter" else "Battery");
@@ -511,7 +512,7 @@ pub fn energyPage(c: *ui.Context, a: *App) void {
         const box = card.card(c);
         defer box.end();
         {
-            const h = card.head(c, "bolt.fill", card.energy_tint, "Energy Over Time");
+            const h = card.head(c, "flame", card.energy_tint, "Energy Over Time");
             h.end();
         }
         card.chart(c, a, "power-chart", card.energy_tint, &power_series, .{ .rows = 12, .max = powerMax(a) });
@@ -555,7 +556,7 @@ fn awake(c: *ui.Context, a: *App) void {
         {
             const g = ui.div(c).row().w(18).h(18).center().rounded(theme.radius.chip).bg(theme.of(c).fill_2);
             defer g.end();
-            ui.icon(c, "app.fill", .{ .size = 10, .color = c.theme.muted });
+            ui.icon(c, "square.grid.2x2", .{ .size = 10, .color = c.theme.muted });
         }
         {
             const t = ui.div(c).column().grow().w(0).clip();
