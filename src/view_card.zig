@@ -429,7 +429,7 @@ pub fn appGlyph(c: *ui.Context, g: *const groups.Group, size: f32) void {
     const th = c.theme;
     const d = ui.div(c).row().w(size).h(size).center().rounded(theme.radius.chip).bg(theme.of(c).fill_2);
     defer d.end();
-    ui.icon(c, if (g.bundle.len > 0) "app.fill" else "terminal", .{ .size = size * 0.55, .color = th.muted });
+    ui.icon(c, if (g.bundle.len > 0) "square.grid.2x2" else "terminal", .{ .size = size * 0.55, .color = th.muted });
 }
 
 pub fn topList(c: *ui.Context, a: *App, title: []const u8, icon: []const u8, tint: Hue, m: Metric, sort: groups.Sort) void {

@@ -2463,3 +2463,60 @@ test "a Full Disk Access grant closes the clean dialog before it scans" {
     try std.testing.expect(!a.confirm_clean);
     try std.testing.expect(a.cleaner.started != started);
 }
+
+const view_words_not_icons = [_][]const u8{
+    "c",   "check", "chevron",  "clean", "gpu",    "item", "items",     "nanoui",
+    "now", "power", "pressure", "quit",  "serial", "std",  "uninstall",
+};
+
+fn icon_shaped(text: []const u8) bool {
+    if (text.len == 0 or !std.ascii.isLower(text[0])) return false;
+    if (std.mem.endsWith(u8, text, ".zig")) return false;
+    for (text) |ch| {
+        if (!std.ascii.isLower(ch) and !std.ascii.isDigit(ch) and ch != '.') return false;
+    }
+    for (view_words_not_icons) |word| {
+        if (std.mem.eql(u8, word, text)) return false;
+    }
+    return true;
+}
+
+fn blank_view(_: *u8, _: *ui.Context) void {}
+
+test "every icon the views name is one nanoui draws" {
+    const io = std.testing.io;
+    var unused: u8 = 0;
+    var tester: ui.Tester = undefined;
+    try tester.init(gpa, .init(&unused, blank_view), .{});
+    defer tester.deinit();
+    var src = try std.Io.Dir.cwd().openDir(io, "src", .{ .iterate = true });
+    defer src.close(io);
+
+    var missing: std.ArrayList(u8) = .empty;
+    defer missing.deinit(gpa);
+    var named: u32 = 0;
+    var files = src.iterate();
+    while (try files.next(io)) |entry| {
+        if (!std.mem.startsWith(u8, entry.name, "view")) continue;
+        if (!std.mem.endsWith(u8, entry.name, ".zig")) continue;
+        const limit: std.Io.Limit = .limited(1 << 20);
+        const source = try src.readFileAllocOptions(io, entry.name, gpa, limit, .of(u8), 0);
+        defer gpa.free(source);
+        var tokens: std.zig.Tokenizer = .init(source);
+        for (0..source.len + 1) |_| {
+            const token = tokens.next();
+            if (token.tag == .eof) break;
+            if (token.tag != .string_literal) continue;
+            const text = source[token.loc.start + 1 .. token.loc.end - 1];
+            if (!icon_shaped(text)) continue;
+            named += 1;
+            if (tester.text.atlas.symbol(text, 12, 0) != null) continue;
+            try missing.print(gpa, "{s}: \"{s}\"\n", .{ entry.name, text });
+        }
+    }
+    try std.testing.expect(named > 40);
+    if (missing.items.len > 0) {
+        std.debug.print("\nicons nanoui cannot draw:\n{s}", .{missing.items});
+        return error.MissingIcons;
+    }
+}

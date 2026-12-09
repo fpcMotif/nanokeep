@@ -17,15 +17,6 @@ comptime {
     assert(@sizeOf(Tm) == 56);
 }
 
-pub fn symbolFor(name: []const u8) []const u8 {
-    if (std.mem.startsWith(u8, name, "MacBook")) return "laptopcomputer";
-    if (std.mem.startsWith(u8, name, "Mac mini")) return "macmini";
-    if (std.mem.startsWith(u8, name, "Mac Studio")) return "macstudio";
-    if (std.mem.startsWith(u8, name, "Mac Pro")) return "macpro.gen3";
-    if (std.mem.startsWith(u8, name, "iMac")) return "desktopcomputer";
-    return "desktopcomputer";
-}
-
 fn installed(c: *ui.Context, bytes: u64) []const u8 {
     return c.print("{d} GB", .{(bytes + (1 << 29)) >> 30});
 }
@@ -63,7 +54,7 @@ fn aboutHero(c: *ui.Context, a: *App, up: []const u8) void {
     {
         const pic = ui.div(c).row().w(104).h(104).center().rounded(24).bg(th.text.alpha(0.045));
         defer pic.end();
-        ui.icon(c, symbolFor(mc.name.get()), .{ .size = 54, .color = th.text.alpha(0.78) });
+        ui.icon(c, "desktopcomputer", .{ .size = 54, .color = th.text.alpha(0.78) });
     }
     const t = ui.div(c).column().gap(4);
     defer t.end();
@@ -71,8 +62,8 @@ fn aboutHero(c: *ui.Context, a: *App, up: []const u8) void {
     ui.text(c, c.print("{s} · {s} · {d}-core CPU · {d}-core GPU", .{ mc.chip.get(), installed(c, mc.memory), mc.cores, mc.gpu_cores }), .{ .size = 13.5, .color = th.muted });
     const chips = ui.div(c).row().gap(8).pt(10);
     defer chips.end();
-    chip(c, "apple.logo", c.print("macOS {s}", .{mc.os.get()}), c.print("{s}", .{mc.build.get()}));
-    chip(c, "clock", "Up", up);
+    chip(c, "command", c.print("macOS {s}", .{mc.os.get()}), c.print("{s}", .{mc.build.get()}));
+    chip(c, "arrow.up", "Up", up);
 }
 
 fn aboutHardwareAndSoftware(c: *ui.Context, a: *App, up: []const u8) void {
@@ -99,7 +90,7 @@ fn aboutHardwareAndSoftware(c: *ui.Context, a: *App, up: []const u8) void {
         const box = card.half(c);
         defer box.end();
         {
-            const h = card.head(c, "apple.logo", card.about_tint, "Software");
+            const h = card.head(c, "command", card.about_tint, "Software");
             h.end();
         }
         card.kv(c, "System", c.print("macOS {s}", .{mc.os.get()}));
@@ -121,7 +112,7 @@ fn aboutDisplaysAndStorage(c: *ui.Context, a: *App) void {
         const box = card.half(c);
         defer box.end();
         {
-            const h = card.head(c, "display", card.network_tint, "Displays");
+            const h = card.head(c, "rectangle.on.rectangle", card.network_tint, "Displays");
             h.end();
         }
         for (mc.displays[0..mc.display_count], 0..) |d, i| {
