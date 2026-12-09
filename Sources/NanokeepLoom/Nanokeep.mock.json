@@ -13,6 +13,86 @@
     "machine": "Mac",
     "chip": "Apple M4 Pro",
     "uptime": "30m",
+    "gpuShare": "0%",
+    "diskRate": "0 B/s",
+    "netRate": "4.1 KB/s",
+    "overview": {
+      "tiles": [
+        {"id": "cpu", "icon": "cpu", "title": "CPU", "label": "Now", "value": "12", "unit": "%", "stats": [{"label": "User", "value": "8%"}, {"label": "System", "value": "4%"}, {"label": "Temperature", "value": "–"}], "bars": [0.1, 0.3, 0.12]},
+        {"id": "memory", "icon": "memorychip", "title": "Memory", "label": "In use of 25.8 GB", "value": "20.3", "unit": "GB", "stats": [{"label": "App", "value": "7.5 GB"}, {"label": "Wired", "value": "3.4 GB"}, {"label": "Compressed", "value": "9.5 GB"}], "bars": [0.79, 0.79, 0.8]},
+        {"id": "gpu", "icon": "cube", "title": "GPU", "label": "Apple M4 Pro", "value": "0.0", "unit": "%", "stats": [{"label": "Memory", "value": "1.1 GB"}, {"label": "Average", "value": "14%"}, {"label": "Peak", "value": "68%"}], "bars": [0.14, 0.68, 0]},
+        {"id": "disk", "icon": "internaldrive", "title": "Disk", "label": "Free of 494 GB", "value": "140", "unit": "GB", "stats": [{"label": "Reading", "value": "0 B/s"}, {"label": "Writing", "value": "0 B/s"}, {"label": "Written", "value": "15.7 GB"}], "bars": [0, 0, 0]},
+        {"id": "network", "icon": "network", "title": "Network", "label": "Downloading", "value": "0", "unit": "B/s", "stats": [{"label": "Uploading", "value": "4.1 KB/s"}, {"label": "Received", "value": "1.1 GB"}, {"label": "Sent", "value": "2.2 GB"}], "bars": [0, 0.2, 1]},
+        {"id": "energy", "icon": "bolt.fill", "title": "Power", "label": "Apps drawing", "value": "5", "unit": "mW", "stats": [{"label": "Average", "value": "36 mW"}, {"label": "Processor", "value": "–"}, {"label": "Thermal", "value": "Nominal"}], "bars": [0.1, 1, 0.1]}
+      ],
+      "inUse": "79%",
+      "types": [
+        {"id": "app", "name": "App", "value": "7.5 GB", "share": 0.29},
+        {"id": "wired", "name": "Wired", "value": "3.4 GB", "share": 0.13},
+        {"id": "compressed", "name": "Compressed", "value": "9.5 GB", "share": 0.37},
+        {"id": "cached", "name": "Cached", "value": "4.3 GB", "share": 0.17},
+        {"id": "free", "name": "Free", "value": "1.1 GB", "share": 0.04}
+      ],
+      "appMemory": "23.9 GB",
+      "apps": [{"id": "m:canary", "name": "canary", "value": "5.8 GB", "share": 1}, {"id": "m:Safari", "name": "Safari", "value": "578 MB", "share": 0.1}],
+      "power": "5 mW",
+      "energy": [{"id": "e:test", "name": "test", "value": "5 mW", "share": 1}, {"id": "e:Claude", "name": "Claude", "value": "1 mW", "share": 0.2}]
+    },
+    "details": {
+      "cpu": {"title": "CPU", "subtitle": "Apple M4 Pro · 8 Performance + 4 Efficiency cores", "icon": "cpu", "chart": "Processor Load", "value": "29", "unit": "%",
+        "stats": [{"label": "User", "value": "11%"}, {"label": "System", "value": "17%"}, {"label": "Average", "value": "32%"}, {"label": "Peak", "value": "61%"}],
+        "bars": [0.2, 0.3, 0.29], "axis": ["-60m", "-45m", "-30m", "-15m", "now"],
+        "panels": [
+          {"id": "cores", "title": "Cores", "icon": "square.grid.3x3", "note": "2 logical processors", "rows": [{"id": "core-1", "label": "Core 1 · E", "value": "67%", "share": 0.67}, {"id": "core-2", "label": "Core 2 · P", "value": "20%", "share": 0.2}]},
+          {"id": "activity", "title": "Activity", "icon": "waveform.path.ecg", "note": "", "rows": [{"id": "load1", "label": "Load, last minute", "value": "3.9", "share": -1}, {"id": "threads", "label": "Threads", "value": "4362", "share": -1}]}
+        ],
+        "top": {"title": "Using the Most CPU", "rows": [{"id": "top:canary", "label": "canary", "value": "4.5%", "share": 1}]}},
+      "memory": {"title": "Memory", "subtitle": "25.8 GB · pressure normal", "icon": "memorychip", "chart": "Memory Used", "value": "20.3", "unit": "GB",
+        "stats": [{"label": "App", "value": "7.5 GB"}, {"label": "Wired", "value": "3.4 GB"}, {"label": "Compressed", "value": "9.5 GB"}, {"label": "Cached", "value": "4.3 GB"}],
+        "bars": [0.79, 0.8], "axis": ["-60m", "-45m", "-30m", "-15m", "now"],
+        "panels": [
+          {"id": "types", "title": "Memory by Type", "icon": "memorychip", "note": "79% in use", "rows": [{"id": "app", "label": "App", "value": "7.5 GB", "share": 0.29}]},
+          {"id": "pressure", "title": "Pressure and Swap", "icon": "gauge.medium", "note": "", "rows": [{"id": "pressure", "label": "Pressure", "value": "Normal", "share": -1}, {"id": "swap", "label": "Swap used", "value": "1.2 GB of 2.0 GB", "share": -1}]}
+        ],
+        "top": {"title": "Using the Most Memory", "rows": [{"id": "top:canary", "label": "canary", "value": "5.3 GB", "share": 1}]}},
+      "gpu": {"title": "GPU", "subtitle": "Apple M4 Pro · 16-core GPU", "icon": "cube", "chart": "GPU Load", "value": "14.0", "unit": "%",
+        "stats": [{"label": "Memory", "value": "1.1 GB"}, {"label": "Average", "value": "14%"}, {"label": "Peak", "value": "68%"}, {"label": "Cores", "value": "16"}],
+        "bars": [0.1, 0.68], "axis": ["-60m", "-45m", "-30m", "-15m", "now"],
+        "panels": [
+          {"id": "engines", "title": "Engines", "icon": "cube", "note": "", "rows": [{"id": "renderer", "label": "Renderer", "value": "12%", "share": 0.12}, {"id": "tiler", "label": "Tiler", "value": "9%", "share": 0.09}]},
+          {"id": "gpu-memory", "title": "Memory", "icon": "memorychip", "note": "", "rows": [{"id": "in-use", "label": "In use", "value": "1.1 GB", "share": -1}]}
+        ],
+        "top": {"title": "", "rows": []}},
+      "disk": {"title": "Disk", "subtitle": "Macintosh HD · 494 GB", "icon": "internaldrive", "chart": "Disk Activity", "value": "140", "unit": "GB",
+        "stats": [{"label": "Reading", "value": "0 B/s"}, {"label": "Writing", "value": "0 B/s"}, {"label": "Read", "value": "40 GB"}, {"label": "Written", "value": "15.7 GB"}],
+        "bars": [0, 0.5], "axis": ["-60m", "-45m", "-30m", "-15m", "now"],
+        "panels": [
+          {"id": "volume", "title": "Macintosh HD", "icon": "internaldrive", "note": "140 GB free", "rows": [{"id": "used", "label": "Used", "value": "354 GB", "share": 0.72}]},
+          {"id": "io", "title": "Since Startup", "icon": "arrow.up.arrow.down", "note": "", "rows": [{"id": "written", "label": "Written", "value": "15.7 GB", "share": -1}]}
+        ],
+        "top": {"title": "Using the Most Disk", "rows": [{"id": "top:mds", "label": "mds", "value": "2.0 MB/s", "share": 1}]}},
+      "network": {"title": "Network", "subtitle": "2 interfaces up", "icon": "network", "chart": "Network Traffic", "value": "0", "unit": "B/s",
+        "stats": [{"label": "Uploading", "value": "4.1 KB/s"}, {"label": "Received", "value": "1.1 GB"}, {"label": "Sent", "value": "2.2 GB"}, {"label": "Peak", "value": "9 KB/s"}],
+        "bars": [0, 1], "axis": ["-60m", "-45m", "-30m", "-15m", "now"],
+        "panels": [
+          {"id": "interfaces", "title": "Interfaces", "icon": "network", "note": "since startup", "rows": [{"id": "if-en0", "label": "en0", "value": "↓ 1.1 GB  ↑ 2.2 GB", "share": 1}]},
+          {"id": "totals", "title": "Totals", "icon": "arrow.up.arrow.down", "note": "", "rows": [{"id": "received", "label": "Received", "value": "1.1 GB", "share": -1}]}
+        ],
+        "top": {"title": "", "rows": []}},
+      "energy": {"title": "Energy", "subtitle": "On power adapter", "icon": "bolt.fill", "chart": "Power Drawn by Apps", "value": "5", "unit": "mW",
+        "stats": [{"label": "Average", "value": "36 mW"}, {"label": "Peak", "value": "1.2 W"}, {"label": "Thermal", "value": "Nominal"}, {"label": "Battery", "value": "No battery"}],
+        "bars": [0.1, 1], "axis": ["-60m", "-45m", "-30m", "-15m", "now"],
+        "panels": [
+          {"id": "source", "title": "Power Source", "icon": "powerplug", "note": "", "rows": [{"id": "adapter", "label": "Source", "value": "Power adapter", "share": -1}]},
+          {"id": "draw", "title": "Drawing Now", "icon": "bolt.fill", "note": "", "rows": [{"id": "apps", "label": "All apps", "value": "5 mW", "share": -1}]}
+        ],
+        "top": {"title": "Using the Most Energy", "rows": [{"id": "top:test", "label": "test", "value": "5 mW", "share": 1}]}}
+    },
+    "about": {"name": "Mac", "summary": "Apple M4 Pro · 24 GB · 12-core CPU · 16-core GPU", "system": "macOS 27.3", "build": "26C5047e", "uptime": "30m", "serial": "ABC123XYZ",
+      "hardware": [{"id": "model", "label": "Model", "value": "Mac mini", "share": -1}, {"id": "chip", "label": "Chip", "value": "Apple M4 Pro", "share": -1}],
+      "software": [{"id": "system", "label": "System", "value": "macOS 27.3", "share": -1}, {"id": "kernel", "label": "Kernel", "value": "Darwin 27.3.0", "share": -1}],
+      "displays": [{"id": "display-0", "label": "Main display", "value": "3840 × 2160 @2x", "share": -1}],
+      "storage": [{"id": "volume", "label": "Macintosh HD", "value": "140 GB free of 494 GB", "share": -1}]},
     "rows": [
       {"id": "g:canary", "group": "canary", "member": false, "name": "canary", "count": 2, "open": false, "cpu": "4.5", "idle": false, "memory": "5.3 GB", "meter": 36, "threads": "1004", "disk": "0", "busyDisk": false, "time": "23:14.13", "pid": 245, "user": "f", "mine": true},
       {"id": "g:Safari", "group": "Safari", "member": false, "name": "Safari", "count": 1, "open": false, "cpu": "0.4", "idle": false, "memory": "578 MB", "meter": 4, "threads": "8", "disk": "0", "busyDisk": false, "time": "4:09.90", "pid": 916, "user": "f", "mine": true},
@@ -25,6 +105,31 @@
       {"id": "p:245", "group": "canary", "member": true, "name": "Google Chrome Canary", "count": 1, "open": false, "cpu": "3.0", "idle": false, "memory": "4.0 GB", "meter": 27, "threads": "60", "disk": "0", "busyDisk": false, "time": "20:00.00", "pid": 245, "user": "f", "mine": true},
       {"id": "p:301", "group": "canary", "member": true, "name": "Google Chrome Canary Helper", "count": 1, "open": false, "cpu": "1.5", "idle": false, "memory": "1.3 GB", "meter": 9, "threads": "944", "disk": "0", "busyDisk": false, "time": "3:14.13", "pid": 301, "user": "f", "mine": true}
     ]}},
-    "empty-search": {"state": {"rows": [], "query": "zzz", "shownCount": 0}}
+    "empty-search": {"state": {"rows": [], "query": "zzz", "shownCount": 0}},
+    "overview": {"state": {"page": "overview"}},
+    "cleanup-idle": {"state": {"page": "cleanup", "cleanup": {"phase": "idle", "doing": "", "found": "", "badge": "", "summary": "Not scanned yet", "chosen": "0 B", "chosenCount": 0, "bars": [], "rows": [
+      {"id": "c:caches", "header": true, "category": "caches", "title": "Caches", "desc": "Apps make them again as they need them", "note": "Open apps may rebuild some of them right away.", "icon": "archivebox", "selected": true, "open": false, "empty": true, "skipped": false, "size": "–", "files": "–", "modified": "–"}
+    ]}}},
+    "cleanup": {"state": {"page": "cleanup", "cleanup": {"phase": "found", "doing": "", "found": "2.5 MB", "badge": "2.5 MB", "summary": "2.5 MB to clean · Just now", "chosen": "1.6 MB", "chosenCount": 2,
+      "bars": [{"id": "caches", "title": "Caches", "value": "1.6 MB", "share": 0.3}, {"id": "logs", "title": "Logs", "value": "4.1 KB", "share": 0.1}, {"id": "free", "title": "Free", "value": "212 GB", "share": 0.6}],
+      "rows": [
+        {"id": "c:caches", "header": true, "category": "caches", "title": "Caches", "desc": "Apps make them again as they need them", "note": "Open apps may rebuild some of them right away.", "icon": "archivebox", "selected": true, "open": true, "empty": false, "skipped": false, "size": "1.6 MB", "files": "1", "modified": "Just now"},
+        {"id": "i:/u/Library/Caches/org.example", "header": false, "category": "caches", "title": "org.example", "desc": "/u/Library/Caches/org.example", "note": "", "icon": "", "selected": true, "open": false, "empty": false, "skipped": false, "size": "1.6 MB", "files": "1", "modified": "Just now"},
+        {"id": "c:logs", "header": true, "category": "logs", "title": "Logs", "desc": "Apps' logs and crash reports", "note": "Crash reports you have not sent go too.", "icon": "doc.text", "selected": true, "open": false, "empty": false, "skipped": false, "size": "4.1 KB", "files": "1", "modified": "Just now"},
+        {"id": "c:trash", "header": true, "category": "trash", "title": "Trash", "desc": "Deleted for good", "note": "What is in the Trash is deleted for good.", "icon": "trash", "selected": false, "open": false, "empty": true, "skipped": false, "size": "–", "files": "–", "modified": "–"}
+      ]}}},
+    "apps": {"state": {"page": "apps", "apps": {"loaded": true, "loading": false, "count": 2, "summary": "2 apps · 1.2 GB", "rows": [
+      {"id": "/Applications/Safari.app", "name": "Safari", "version": "26.0", "size": "420 MB", "kind": "Apple silicon", "opened": "Just now", "source": "Other"},
+      {"id": "/Applications/Drafts.app", "name": "Drafts", "version": "55.0.2", "size": "102 MB", "kind": "Universal", "opened": "5d ago", "source": "App Store"}
+    ]}}},
+    "cpu": {"state": {"page": "cpu"}},
+    "memory": {"state": {"page": "memory"}},
+    "gpu": {"state": {"page": "gpu"}},
+    "disk": {"state": {"page": "disk"}},
+    "network": {"state": {"page": "network"}},
+    "energy": {"state": {"page": "energy"}},
+    "about": {"state": {"page": "about"}},
+    "no-access": {"state": {"page": "cleanup", "fullDiskAccess": false}},
+    "apps-empty": {"state": {"page": "apps", "apps": {"loaded": true, "loading": false, "count": 0, "summary": "0 apps · 0 B", "rows": []}}}
   }
 }

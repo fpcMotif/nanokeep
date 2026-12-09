@@ -19,9 +19,54 @@ state memoryShare = ""
 state machine = "Mac"
 state chip = ""
 state uptime = ""
+state gpuShare = ""
+state diskRate = ""
+state netRate = ""
+state range = 3
+state paused = false
+state overview = ["tiles": [], "inUse": "", "types": [], "appMemory": "", "apps": [], "power": "", "energy": []]
 
-func figure(id) = id == "processes" ? "\(total)" : id == "cpu" ? cpuShare : id == "memory" ? memoryShare : ""
-func go(id) { withAnimation(0.32) { page = id } }
+state cleanup = ["phase": "idle", "doing": "", "found": "", "badge": "", "summary": "Not scanned yet", "chosen": "", "chosenCount": 0, "bars": [], "rows": []]
+state apps = ["loaded": false, "loading": false, "count": 0, "summary": "", "rows": []]
+state appQuery = ""
+state appSort = "name"
+state appReversed = false
+state appSelected = ""
+state appSelectedName = ""
+state fullDiskAccess = true
+state serialShown = false
+state details = ["cpu": ["title": "CPU", "subtitle": "", "icon": "cpu", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "memory": ["title": "Memory", "subtitle": "", "icon": "memorychip", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "gpu": ["title": "GPU", "subtitle": "", "icon": "cube", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "disk": ["title": "Disk", "subtitle": "", "icon": "internaldrive", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "network": ["title": "Network", "subtitle": "", "icon": "network", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "energy": ["title": "Energy", "subtitle": "", "icon": "bolt.fill", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]]]
+state about = ["name": "Mac", "summary": "", "system": "", "build": "", "uptime": "", "serial": "", "hardware": [], "software": [], "displays": [], "storage": []]
+
+func figure(id) = id == "processes" ? "\(total)" : id == "cpu" ? cpuShare : id == "memory" ? memoryShare : id == "gpu" ? gpuShare : id == "disk" ? diskRate : id == "network" ? netRate : id == "apps" ? (apps.loaded ? "\(apps.count)" : "") : id == "cleanup" ? cleanup.badge : ""
+func tone(id) = id == "memory" || id == "disk" || id == "app" || id == "packages" || id == "logs" ? .sand : id == "network" || id == "compressed" || id == "developer" || id == "temporary" ? .lime : id == "energy" || id == "agents" || id == "trash" ? .yellow : id == "cached" ? .muted : id == "free" ? .track : .accent
+func go(id) { withAnimation(0.32) { page = id }; emit("page", id) }
+func pane(id) = id == "cpu" ? details.cpu : id == "memory" ? details.memory : id == "gpu" ? details.gpu : id == "disk" ? details.disk : id == "network" ? details.network : details.energy
+func askFor(kind) { withAnimation(0.2) { confirm = kind } }
+func appHead(key) {
+    withAnimation(0.2) { appReversed = appSort == key ? !appReversed : false; appSort = key }
+    emit("apps-sort", key, appReversed)
+}
+func pickApp(r) { withAnimation(0.16) { appSelected = r.id; appSelectedName = r.name } }
+func dialogTitle() = confirm == "force" ? (selectedCount > 1 ? "Force quit \(selectedName) (\(selectedCount) processes)?" : "Force quit \(selectedName)?")
+    : confirm == "quit" ? (selectedCount > 1 ? "Quit \(selectedName) (\(selectedCount) processes)?" : "Quit \(selectedName)?")
+    : confirm == "clean" ? "Clean \(cleanup.chosen)?" : "Move \(appSelectedName) to the Trash?"
+func dialogBody() = confirm == "force" ? "It stops at once. Unsaved changes are lost."
+    : confirm == "quit" ? "An app is asked to quit, as Quit in its menu does. Other processes get a terminate signal and can lose unsaved work."
+    : confirm == "clean" ? "\(cleanup.chosenCount) items go to the Trash. Items chosen from the Trash itself are deleted for good."
+    : "Its settings and data stay. You can put it back from the Trash."
+func dialogButton() = confirm == "force" ? "Force Quit" : confirm == "quit" ? "Quit" : confirm == "clean" ? "Clean" : "Move to Trash"
+func confirmDialog() {
+    if confirm == "clean" { emit("clean") }
+    else if confirm == "uninstall" { emit("uninstall", appSelected); appSelected = "" }
+    else { emit("quit", selected, confirm == "force"); selected = "" }
+    withAnimation(0.2) { confirm = "" }
+}
 func pick(r) { withAnimation(0.16) { selected = r.id; selectedName = r.name; selectedCount = r.member ? 1 : r.count } }
 func ask(kind) { if selected != "" { withAnimation(0.2) { confirm = kind } } }
 func close() { withAnimation(0.2) { confirm = "" } }
@@ -31,7 +76,7 @@ func head(key) {
 }
 
 on key(name, modifiers) {
-    if name == "escape" { if confirm != "" { close() } else { withAnimation(0.16) { selected = "" } } }
+    if name == "escape" { if confirm != "" { close() } else { withAnimation(0.16) { selected = ""; appSelected = "" } } }
 }
 
 component NavItem(id, icon, title) {
@@ -63,18 +108,416 @@ component Cell(value, width, tone = .text) {
     HStack(spacing: 0) { Spacer(); Text(value).font(size: 12).monospaced().color(tone).lineLimit(1) }.padding(h: 6).frame(width: width)
 }
 
-component Placeholder(title) {
-    VStack(spacing: 0, alignment: .leading) {
-        Text(title).font(size: 17, weight: .bold).padding(h: 20).frame(height: 60)
-        VStack(spacing: 10) {
+component KeyRow(r, id) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 8) {
+            Text(r.label).font(size: 12.5).color(r.share >= 0 ? .text : .muted).lineLimit(1)
             Spacer()
-            Image("hammer").color(.faint).frame(width: 28, height: 28)
-            Text("\(title) is not built in the Loom spike yet").font(size: 13, weight: .medium).color(.muted)
-            Text("The Processes page is the one page ported so far.").font(size: 12).color(.faint)
-            Button("Open Processes") { go("processes") }.background(.accent).color(.accentText).cornerRadius(8).id("open-processes")
+            Text(r.value).font(size: 12.5, weight: r.share >= 0 ? .regular : .semibold).monospaced().lineLimit(1).counter()
+        }
+        if r.share >= 0 {
+            ZStack(alignment: .leading) {
+                Rect().fill(tone(id), opacity: 0.14).fillWidth().frame(height: 4).cornerRadius(2)
+                Rect().fill(tone(id)).frame(width: "\(max(1, r.share * 100))%", height: 4).cornerRadius(2).animation(duration: 0.45, curve: "easeOut")
+            }.fillWidth()
+        }
+    }.id("row-\(id)-\(r.id)")
+}
+
+component DetailPage(id, d) {
+    VStack(spacing: 0) {
+        PageHeader(title: d.title, subtitle: d.subtitle)
+        ScrollView {
+            VStack(spacing: 14) {
+                VStack(spacing: 14, alignment: .leading) {
+                    CardHead(icon: d.icon, id: id, title: d.chart)
+                    HStack(spacing: 20, alignment: .top) {
+                        VStack(spacing: 2, alignment: .leading) {
+                            Text("Now").font(size: 11.5).color(.muted)
+                            HStack(spacing: 3, alignment: .firstBaseline) {
+                                Text(d.value).font(size: 34, weight: .bold).counter()
+                                Text(d.unit).font(size: 15, weight: .medium).color(.muted)
+                            }
+                        }.frame(width: 170, alignment: .leading)
+                        for s in slice(d.stats, 0, 4) key s.label { Stat(label: s.label, value: s.value) }
+                    }
+                    VStack(spacing: 6) {
+                        HStack(spacing: 3, alignment: .bottom) {
+                            for v, i in slice(d.bars, 0, 60) key i { Rect().fill(tone(id)).frame(height: max(2, v * 120)).grow().cornerRadius(1).animation(duration: 0.4, curve: "easeOut") }
+                        }.frame(height: 124).fillWidth()
+                        HStack(spacing: 0) {
+                            for a, i in slice(d.axis, 0, 5) key i { Text(a).font(size: 11).color(.muted); if i < 4 { Spacer() } }
+                        }
+                    }.padding(12).fillWidth().background(tone(id), opacity: 0.08).cornerRadius(10).id("chart-\(id)")
+                }.padding(16).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5)
+                HStack(spacing: 14, alignment: .top) {
+                    for p in slice(d.panels, 0, 2) key p.id {
+                        Panel(id: "panel-\(p.id)") {
+                            CardHead(icon: p.icon, id: id, title: p.title, note: p.note)
+                            for r in slice(p.rows, 0, 32) key r.id { KeyRow(r: r, id: id) }
+                        }
+                    }
+                }
+                if count(d.top.rows) > 0 {
+                    VStack(spacing: 12, alignment: .leading) {
+                        HStack(spacing: 8) {
+                            CardHead(icon: d.icon, id: id, title: d.top.title).grow()
+                            Text("Show All").font(size: 12.5, weight: .medium).color(.accent).onTap { go("processes") }.id("show-all-\(id)")
+                        }
+                        for r in slice(d.top.rows, 0, 5) key r.id { KeyRow(r: r, id: id) }
+                    }.padding(14).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).id("top-\(id)")
+                }
+            }.padding(leading: 20, trailing: 20, bottom: 20)
+        }.grow()
+    }.fillWidth().fillHeight().transition(.fade).id("detail-\(id)")
+}
+
+component AboutPage() {
+    VStack(spacing: 0) {
+        VStack(spacing: 2, alignment: .leading) {
+            Text("About This Mac").font(size: 17, weight: .bold)
+            Text(about.name).font(size: 11.5).color(.muted)
+        }.padding(h: 20).frame(height: 60, alignment: .leading).fillWidth()
+        ScrollView {
+            VStack(spacing: 14) {
+                HStack(spacing: 24) {
+                    ZStack { Image("desktopcomputer").color(.muted).frame(width: 52, height: 52) }.frame(width: 96, height: 96).background(.fill).cornerRadius(22)
+                    VStack(spacing: 8, alignment: .leading) {
+                        Text(about.name).font(size: 26, weight: .bold)
+                        Text(about.summary).font(size: 13).color(.muted)
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) { Image("apple.logo").color(.muted).frame(width: 12, height: 12); Text(about.system).font(size: 12, weight: .semibold); Text(about.build).font(size: 12).color(.muted) }
+                                .padding(h: 10, v: 5).background(.fill).cornerRadius(999)
+                            HStack(spacing: 6) { Image("clock").color(.muted).frame(width: 12, height: 12); Text("Up").font(size: 12, weight: .semibold); Text(about.uptime).font(size: 12).color(.muted).counter() }
+                                .padding(h: 10, v: 5).background(.fill).cornerRadius(999)
+                        }
+                    }.grow()
+                }.padding(20).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).id("about-hero")
+                HStack(spacing: 14, alignment: .top) {
+                    Panel(id: "about-hardware") {
+                        CardHead(icon: "cpu", id: "cpu", title: "Hardware")
+                        for r in slice(about.hardware, 0, 12) key r.id { KeyRow(r: r, id: "cpu") }
+                        HStack(spacing: 8) {
+                            Text("Serial number").font(size: 12.5).color(.muted)
+                            Spacer()
+                            if serialShown { Text(about.serial).font(size: 12.5, weight: .semibold).monospaced().id("serial") }
+                            else { Text("Show").font(size: 12.5, weight: .medium).color(.accent).onTap { serialShown = true }.id("show-serial") }
+                        }
+                    }
+                    Panel(id: "about-software") {
+                        CardHead(icon: "apple.logo", id: "cached", title: "Software")
+                        for r in slice(about.software, 0, 12) key r.id { KeyRow(r: r, id: "cached") }
+                    }
+                }
+                HStack(spacing: 14, alignment: .top) {
+                    Panel(id: "about-displays") {
+                        CardHead(icon: "display", id: "network", title: "Displays")
+                        for r in slice(about.displays, 0, 8) key r.id { KeyRow(r: r, id: "network") }
+                    }
+                    Panel(id: "about-storage") {
+                        CardHead(icon: "internaldrive", id: "disk", title: "Storage")
+                        for r in slice(about.storage, 0, 8) key r.id { KeyRow(r: r, id: "disk") }
+                    }
+                }
+            }.padding(leading: 20, trailing: 20, bottom: 20)
+        }.grow()
+    }.fillWidth().fillHeight().transition(.fade).id("about")
+}
+
+component PageHeader(title, subtitle) {
+    HStack(spacing: 10) {
+        VStack(spacing: 2, alignment: .leading) {
+            Text(title).font(size: 17, weight: .bold)
+            Text(subtitle).font(size: 11.5).color(.muted).lineLimit(1)
+        }.grow()
+        Segments(titles: ["1m", "5m", "15m", "1h"], selected: range, compact: true).onChange { withAnimation(0.2) { range = newValue }; emit("range", newValue) }.frame(width: 200).id("range")
+        ZStack { Image(paused ? "play.fill" : "pause.fill").color(.text).frame(width: 11, height: 11) }
+            .frame(width: 30, height: 30).background(.fill2).cornerRadius(15).hoverColor(.fill).animation(0.12)
+            .onTap { paused = !paused; emit("pause", paused) }.id("pause")
+    }.padding(h: 20).frame(height: 60)
+}
+
+component Stat(label, value) {
+    VStack(spacing: 3, alignment: .leading) {
+        Text(label).font(size: 11.5).color(.muted).lineLimit(1)
+        Text(value).font(size: 13, weight: .semibold).monospaced().lineLimit(1).counter()
+    }.grow()
+}
+
+component CardHead(icon, id, title, note = "") {
+    HStack(spacing: 8) {
+        Image(icon).color(tone(id)).frame(width: 14, height: 14)
+        Text(title).font(size: 13, weight: .semibold)
+        Spacer()
+        Text(note).font(size: 11.5).color(.muted).counter()
+    }
+}
+
+component Tile(t) {
+    VStack(spacing: 12, alignment: .leading) {
+        HStack(spacing: 8) {
+            Image(t.icon).color(tone(t.id)).frame(width: 14, height: 14)
+            Text(t.title).font(size: 13, weight: .semibold)
             Spacer()
-        }.fillWidth().grow()
-    }.fillWidth().fillHeight().transition(.fade).id("placeholder-\(title)")
+            Image("chevron.right").color(.muted).frame(width: 7, height: 11)
+        }
+        VStack(spacing: 2, alignment: .leading) {
+            Text(t.label).font(size: 11.5).color(.muted).lineLimit(1)
+            HStack(spacing: 3, alignment: .firstBaseline) {
+                Text(t.value).font(size: 30, weight: .bold).counter()
+                Text(t.unit).font(size: 14, weight: .medium).color(.muted)
+            }
+        }
+        HStack(spacing: 8) { for s in slice(t.stats, 0, 3) key s.label { Stat(label: s.label, value: s.value) } }
+        HStack(spacing: 2, alignment: .bottom) {
+            for v, i in slice(t.bars, 0, 36) key i { Rect().fill(tone(t.id)).frame(height: max(2, v * 36)).grow().cornerRadius(1).animation(duration: 0.4, curve: "easeOut") }
+        }.padding(6).frame(height: 48).fillWidth().background(tone(t.id), opacity: 0.08).cornerRadius(8)
+    }.padding(14).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5)
+        .hoverColor(.fill).animation(0.12).onTap { go(t.id) }.id("tile-\(t.id)")
+}
+
+component ShareRow(r, id) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 8) {
+            Text(r.name).font(size: 12.5).lineLimit(1)
+            Spacer()
+            Text(r.value).font(size: 12).monospaced().color(.muted).counter()
+        }
+        ZStack(alignment: .leading) {
+            Rect().fill(tone(id), opacity: 0.14).fillWidth().frame(height: 4).cornerRadius(2)
+            Rect().fill(tone(id)).frame(width: "\(max(1, r.share * 100))%", height: 4).cornerRadius(2).animation(duration: 0.45, curve: "easeOut")
+        }.fillWidth()
+    }.id("share-\(r.id)")
+}
+
+component Panel(id) {
+    VStack(spacing: 12, alignment: .leading) { content; Spacer() }
+        .padding(14).fillWidth().fillHeight().background(.card).cornerRadius(14).border(.separator, 0.5).id(id)
+}
+
+component OverviewPage() {
+    VStack(spacing: 0) {
+        PageHeader(title: "Overview", subtitle: machine)
+        ScrollView {
+            VStack(spacing: 14) {
+                Grid(columns: 3, spacing: 14) { for t in slice(overview.tiles, 0, 6) key t.id { Tile(t: t) } }
+                HStack(spacing: 14, alignment: .top) {
+                    Panel(id: "memory-types") {
+                        CardHead(icon: "memorychip", id: "memory", title: "Memory by Type", note: "\(overview.inUse) in use")
+                        HStack(spacing: 2) { for m in slice(overview.types, 0, 5) key m.id { Rect().fill(tone(m.id)).grow(max(0.001, m.share)).frame(height: 10).animation(duration: 0.45, curve: "easeOut") } }.cornerRadius(5).clip()
+                        for m in slice(overview.types, 0, 5) key m.id {
+                            HStack(spacing: 8) {
+                                Circle().fill(tone(m.id)).frame(width: 7, height: 7)
+                                Text(m.name).font(size: 12.5)
+                                Spacer()
+                                Text(m.value).font(size: 12).monospaced().color(.muted).counter()
+                            }.id("type-\(m.id)")
+                        }
+                    }
+                    Panel(id: "memory-apps") {
+                        CardHead(icon: "square.grid.2x2", id: "memory", title: "Memory by App", note: "\(overview.appMemory) in all")
+                        for r in slice(overview.apps, 0, 5) key r.id { ShareRow(r: r, id: "memory") }
+                    }
+                    Panel(id: "energy-apps") {
+                        CardHead(icon: "bolt.fill", id: "energy", title: "Energy by App", note: "\(overview.power) in all")
+                        for r in slice(overview.energy, 0, 4) key r.id { ShareRow(r: r, id: "energy") }
+                    }
+                }
+                HStack(spacing: 14) {
+                    ZStack { Image("sparkles").color(.accent).frame(width: 17, height: 17) }.frame(width: 36, height: 36).background(.accentSoft).cornerRadius(8)
+                    VStack(spacing: 2, alignment: .leading) {
+                        Text(cleanup.phase == "scanning" ? "Looking through caches, logs and temporary files…" : cleanup.badge != "" ? "\(cleanup.badge) found to clean" : "Cleanup hasn't looked yet").font(size: 14, weight: .semibold)
+                        Text("Caches, logs, package caches, developer data, temporary files, installers and the Trash").font(size: 12).color(.muted).lineLimit(1)
+                    }.grow()
+                    Button(cleanup.badge != "" ? "Review" : "Scan") { if cleanup.badge == "" { emit("scan") }; go("cleanup") }.background(.accent).color(.accentText).cornerRadius(8).id("scan")
+                }.padding(14).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).id("cleanup-card")
+            }.padding(leading: 20, trailing: 20, bottom: 20)
+        }.grow().id("overview-scroll")
+    }.fillWidth().fillHeight().transition(.fade).id("overview")
+}
+
+component RoundButton(icon) {
+    ZStack { Image(icon).color(.text).frame(width: 12, height: 12) }
+        .frame(width: 30, height: 30).background(.fill2).cornerRadius(15).hoverColor(.fill).animation(0.12)
+}
+
+component ColumnTitle(title, width) {
+    Text(title).font(size: 11.5, weight: .medium).color(.muted).padding(h: 6).frame(width: width, alignment: .trailing)
+}
+
+component CategoryRow(r) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 8) {
+            if !r.empty {
+                ZStack { Image("chevron.right").color(.muted).frame(width: 7, height: 9).rotation(r.open ? 90 : 0).animation(0.22) }
+                    .frame(width: 18, height: 18).cornerRadius(4).hoverColor(.fill2).onTap { emit("cleanup-open", r.category) }.id("open-\(r.category)")
+                Image(r.selected ? "checkmark.square.fill" : "square").color(r.selected ? .accent : .muted).frame(width: 16, height: 16)
+                    .onTap { emit("cleanup-select", r.category) }.id("select-\(r.category)")
+            } else {
+                Rect().fill(.clear).frame(width: 42, height: 18)
+            }
+            ZStack { Image(r.icon).color(tone(r.category)).frame(width: 13, height: 13) }.frame(width: 24, height: 24).background(tone(r.category), opacity: 0.14).cornerRadius(6)
+            Text(r.title).font(size: 13, weight: .semibold).lineLimit(1)
+            Text(r.desc).font(size: 12).color(.muted).lineLimit(1)
+            Spacer()
+            Cell(value: r.size, width: 84)
+            Cell(value: r.files, width: 64)
+            Cell(value: r.modified, width: 96, tone: .muted)
+        }
+        if r.selected && !r.empty {
+            HStack(spacing: 6) {
+                Image("info.circle").color(.muted).frame(width: 12, height: 12)
+                Text(r.note).font(size: 11.5).color(.muted).lineLimit(1)
+            }.padding(leading: 76)
+        }
+    }.padding(h: 10, v: 8).fillWidth().background(.background).id("category-\(r.category)")
+}
+
+component CleanupPage() {
+    VStack(spacing: 0) {
+        HStack(spacing: 10) {
+            VStack(spacing: 2, alignment: .leading) {
+                Text("Cleanup").font(size: 17, weight: .bold)
+                Text(cleanup.summary).font(size: 11.5).color(.muted).counter()
+            }.grow()
+            RoundButton(icon: "arrow.clockwise").onTap { emit("scan") }.disabled(cleanup.phase == "scanning" || cleanup.phase == "cleaning").id("rescan")
+        }.padding(h: 20).frame(height: 60)
+
+        VStack(spacing: 14, alignment: .leading) {
+            HStack(spacing: 14) {
+                ZStack { Image("sparkles").color(.accent).frame(width: 22, height: 22) }.frame(width: 48, height: 48).background(.accentSoft).cornerRadius(12)
+                VStack(spacing: 2, alignment: .leading) {
+                    Text(cleanup.phase == "scanning" ? "Measuring \(cleanup.doing)…" : cleanup.phase == "cleaning" ? "Cleaning…" : "Found to clean").font(size: 12).color(.muted)
+                    Text(cleanup.found == "" ? "–" : cleanup.found).font(size: 30, weight: .bold).counter()
+                    Text("\(cleanup.chosen) chosen · \(cleanup.chosenCount) items").font(size: 12).color(.muted).counter()
+                }.grow()
+                if cleanup.phase == "scanning" || cleanup.phase == "cleaning" { Spinner().frame(width: 18, height: 18) }
+                if cleanup.phase == "idle" && cleanup.badge == "" {
+                    Button("Scan") { emit("scan") }.background(.accent).color(.accentText).cornerRadius(8).id("cleanup-scan")
+                } else {
+                    Button("Clean \(cleanup.chosen)") { askFor("clean") }.disabled(cleanup.phase != "found" || cleanup.chosenCount == 0)
+                        .background(.accent).color(.accentText).cornerRadius(8).id("clean")
+                }
+            }
+            HStack(spacing: 2) { for b in slice(cleanup.bars, 0, 9) key b.id { Rect().fill(tone(b.id)).grow(max(0.004, b.share)).frame(height: 10).animation(duration: 0.45, curve: "easeOut") } }.cornerRadius(5).clip()
+            HStack(spacing: 14) {
+                for b in slice(cleanup.bars, 0, 9) key b.id {
+                    HStack(spacing: 6) {
+                        Circle().fill(tone(b.id)).frame(width: 7, height: 7)
+                        Text(b.title).font(size: 11.5).color(.muted)
+                        Text(b.value).font(size: 11.5).monospaced().counter()
+                    }.id("bar-\(b.id)")
+                }
+                Spacer()
+            }
+        }.padding(18).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).margin(h: 20).id("cleanup-summary")
+
+        if !fullDiskAccess {
+            HStack(spacing: 12) {
+                ZStack { Image("lock.shield").color(.yellow).frame(width: 15, height: 15) }.frame(width: 30, height: 30).background(.yellow, opacity: 0.14).cornerRadius(8)
+                VStack(spacing: 2, alignment: .leading) {
+                    Text("Full Disk Access is off").font(size: 13, weight: .semibold)
+                    Text("Without it, Cleanup can't look in Downloads or the Trash. Turn nanokeep on in Privacy & Security, and the scan runs again.").font(size: 12).color(.muted).lineLimit(2)
+                }.grow()
+                Button("Allow Full Disk Access") { emit("allow-access") }.background(.card).color(.text).border(.separator, 1).cornerRadius(8).id("allow-access")
+            }.padding(14).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).margin(leading: 20, trailing: 20, top: 12).transition(.fade).id("access-panel")
+        }
+
+        HStack(spacing: 0) {
+            Text("Name").font(size: 11.5, weight: .medium).color(.muted).padding(leading: 16).grow()
+            ColumnTitle(title: "Size", width: 84)
+            ColumnTitle(title: "Files", width: 64)
+            ColumnTitle(title: "Modified", width: 96)
+        }.padding(h: 18, top: 14).frame(height: 40)
+        Rect().fill(.separator).frame(height: 1).fillWidth()
+        ScrollView {
+            List(spacing: 0) {
+                for r in cleanup.rows key r.id {
+                    if r.header {
+                        CategoryRow(r: r).sticky()
+                    } else {
+                        HStack(spacing: 8) {
+                            Image(r.skipped ? "minus.circle" : "doc").color(r.skipped ? .faint : .muted).frame(width: 12, height: 12)
+                            Text(r.title).font(size: 12.5).color(r.skipped ? .faint : .text).lineLimit(1)
+                            Text(r.skipped ? "kept" : "").font(size: 11).color(.faint)
+                            Spacer()
+                            Cell(value: r.size, width: 84, tone: r.skipped ? .faint : .text)
+                            Cell(value: r.files, width: 64, tone: .muted)
+                            Cell(value: r.modified, width: 96, tone: .muted)
+                        }.padding(leading: 86, trailing: 10).frame(height: 26).fillWidth()
+                            .reveal(trailing: [["id": "skip", "title": r.skipped ? "Clean" : "Keep", "icon": r.skipped ? "trash" : "hand.raised", "color": .accent]]) { emit("cleanup-skip", r.desc) }
+                            .transition(.fade).id("item-\(r.desc)")
+                    }
+                }
+            }.padding(h: 10)
+        }.grow().id("cleanup-list")
+    }.fillWidth().fillHeight().transition(.fade).id("cleanup")
+}
+
+component AppHead(key, title, width = 0, right = true) {
+    HStack(spacing: 3) {
+        if right { Spacer() }
+        Text(title).font(size: 11.5, weight: .medium).color(appSort == key ? .text : .muted)
+        if appSort == key { Image("chevron.down").color(.muted).frame(width: 8, height: 8).rotation(appReversed ? 180 : 0).animation(0.2).transition(.fade) }
+        if !right { Spacer() }
+    }.padding(h: 6).frame(width: width > 0 ? width : nil, height: 26).grow(width == 0).cornerRadius(4).hoverColor(.fill).animation(0.12).onTap { appHead(key) }.id("app-head-\(key)")
+}
+
+component AppsPage() {
+    VStack(spacing: 0) {
+        HStack(spacing: 10) {
+            VStack(spacing: 2, alignment: .leading) {
+                Text("Apps").font(size: 17, weight: .bold)
+                Text(apps.loaded ? apps.summary : "Looking through the Applications folders…").font(size: 11.5).color(.muted).counter()
+            }.grow()
+            SearchField("Search", text: $appQuery).onChange { emit("apps-query", newValue) }.frame(width: 160, height: 28).background(.card).border(.separator, 1).cornerRadius(8).id("app-search")
+            Button("Reload") { emit("reload") }.disabled(apps.loading).background(.card).color(.text).border(.separator, 1).cornerRadius(8).id("reload")
+            Button("Uninstall") { askFor("uninstall") }.disabled(appSelected == "").background(.red).color(.white).cornerRadius(8).id("uninstall")
+        }.padding(h: 20).frame(height: 60)
+        HStack(spacing: 0) {
+            AppHead(key: "name", title: "Name", right: false)
+            AppHead(key: "version", title: "Version", width: 110)
+            AppHead(key: "size", title: "Size", width: 84)
+            AppHead(key: "kind", title: "Kind", width: 110, right: false)
+            AppHead(key: "opened", title: "Last Opened", width: 100)
+            AppHead(key: "source", title: "Source", width: 84, right: false)
+        }.padding(h: 14)
+        Rect().fill(.separator).frame(height: 1).fillWidth()
+        if !apps.loaded {
+            VStack(spacing: 10) { Spacer(); Spinner().frame(width: 20, height: 20); Spacer() }.fillWidth().grow().id("apps-loading")
+        } else if count(apps.rows) == 0 {
+            VStack(spacing: 8) {
+                Spacer()
+                Image("square.grid.3x3.fill").color(.faint).frame(width: 26, height: 26)
+                Text(trim(appQuery) != "" ? "No Apps Found" : "No Apps Here").font(size: 13, weight: .semibold)
+                Text(trim(appQuery) != "" ? "Nothing matches “\(trim(appQuery))”." : "nanokeep looks in the Applications folders. Reload after you install one.").font(size: 12).color(.muted)
+                Spacer()
+            }.fillWidth().grow().transition(.fade).id("apps-empty")
+        } else {
+            ScrollView {
+                List(spacing: 0) {
+                    for r, i in apps.rows key r.id {
+                        HStack(spacing: 0) {
+                            Text(r.name).font(size: 12.5).lineLimit(1).padding(h: 6).grow()
+                            Cell(value: r.version, width: 110, tone: .muted)
+                            Cell(value: r.size, width: 84)
+                            Text(r.kind).font(size: 12).color(.muted).lineLimit(1).padding(h: 6).frame(width: 110, alignment: .leading)
+                            Cell(value: r.opened, width: 100, tone: .muted)
+                            Text(r.source).font(size: 12).color(.muted).lineLimit(1).padding(h: 6).frame(width: 84, alignment: .leading)
+                        }.padding(h: 6).frame(height: 26).fillWidth()
+                            .background(appSelected == r.id ? .accentSoft : (i % 2 == 1 ? .alt : .clear)).cornerRadius(6)
+                            .hoverColor(appSelected == r.id ? .accentSoft : .fill).animation(0.12)
+                            .reveal(leading: [["id": "reveal", "title": "Show in Finder", "icon": "folder", "color": .accent]],
+                                    trailing: [["id": "trash", "title": "Move to Trash", "icon": "trash", "color": .red, "destructive": true]]) {
+                                if action == "trash" { pickApp(r); askFor("uninstall") } else { emit("reveal", r.id) }
+                            }
+                            .onTap { pickApp(r) }
+                            .id("app-\(r.name)")
+                    }
+                }.padding(h: 8)
+            }.grow().id("apps-list")
+        }
+    }.fillWidth().fillHeight().transition(.fade).id("apps")
 }
 
 ZStack {
@@ -192,16 +635,11 @@ ZStack {
                         Text("Memory \(memory)").font(size: 11).monospaced().counter()
                     }.padding(h: 20).frame(height: 28)
                 }.fillWidth().fillHeight().transition(.fade).id("processes")
-            } else if page == "overview" { Placeholder(title: "Overview") }
-            else if page == "cpu" { Placeholder(title: "CPU") }
-            else if page == "memory" { Placeholder(title: "Memory") }
-            else if page == "gpu" { Placeholder(title: "GPU") }
-            else if page == "disk" { Placeholder(title: "Disk") }
-            else if page == "network" { Placeholder(title: "Network") }
-            else if page == "energy" { Placeholder(title: "Energy") }
-            else if page == "apps" { Placeholder(title: "Apps") }
-            else if page == "cleanup" { Placeholder(title: "Cleanup") }
-            else { Placeholder(title: "About This Mac") }
+            } else if page == "overview" { OverviewPage() }
+            else if page == "cpu" || page == "memory" || page == "gpu" || page == "disk" || page == "network" || page == "energy" { DetailPage(id: page, d: pane(page)) }
+            else if page == "apps" { AppsPage() }
+            else if page == "cleanup" { CleanupPage() }
+            else { AboutPage() }
         }.grow().fillHeight().clip()
     }.fillWidth().fillHeight().background(.background)
 
@@ -209,16 +647,13 @@ ZStack {
         ZStack {
             Rect().fill(.overlay).fillWidth().fillHeight().onTap { close() }.id("scrim")
             VStack(spacing: 14, alignment: .leading) {
-                Text(confirm == "force"
-                    ? (selectedCount > 1 ? "Force quit \(selectedName) (\(selectedCount) processes)?" : "Force quit \(selectedName)?")
-                    : (selectedCount > 1 ? "Quit \(selectedName) (\(selectedCount) processes)?" : "Quit \(selectedName)?")).font(size: 15, weight: .semibold)
-                Text(confirm == "force" ? "It stops at once. Unsaved changes are lost." : "An app is asked to quit, as Quit in its menu does. Other processes get a terminate signal and can lose unsaved work.")
-                    .font(size: 12.5).color(.muted).lineLimit(4)
+                Text(dialogTitle()).font(size: 15, weight: .semibold)
+                Text(dialogBody()).font(size: 12.5).color(.muted).lineLimit(4)
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Cancel") { close() }.background(.fill2).color(.text).cornerRadius(8).id("cancel")
-                    Button(confirm == "force" ? "Force Quit" : "Quit") { emit("quit", selected, confirm == "force"); withAnimation(0.2) { confirm = ""; selected = "" } }
-                        .background(confirm == "force" ? .red : .accent).color(.white).cornerRadius(8).id("confirm")
+                    Button(dialogButton()) { confirmDialog() }
+                        .background(confirm == "force" || confirm == "uninstall" ? .red : .accent).color(.white).cornerRadius(8).id("confirm")
                 }
             }.padding(20).frame(width: 380).background(.card).cornerRadius(18).border(.separator, 0.5)
                 .shadow(color: .black, radius: 24, y: 10, opacity: 0.18).transition(.pop).id("dialog")

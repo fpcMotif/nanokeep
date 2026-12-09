@@ -12,13 +12,8 @@ struct ProcessSample {
     var threads: Int32
     var diskRate: Double
     var cpuTimeNanoseconds: UInt64
+    var power: Double
     var known: Bool
-}
-
-struct SystemSample {
-    var cpu: Double
-    var memoryUsed: UInt64
-    var memoryTotal: UInt64
 }
 
 struct Footprint {
@@ -26,10 +21,10 @@ struct Footprint {
     var peak: UInt64
 }
 
-func rusage(_ pid: Int32) -> rusage_info_v4? {
-    var info = rusage_info_v4()
+func rusage(_ pid: Int32) -> rusage_info_v6? {
+    var info = rusage_info_v6()
     let status = withUnsafeMutablePointer(to: &info) { pointer in
-        pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
     }
     return status == 0 ? info : nil
 }
@@ -61,17 +56,6 @@ func bootTime() -> Int {
     return boot.tv_sec
 }
 
-func usedMemory() -> UInt64 {
-    var stats = vm_statistics64()
-    var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
-    let status = withUnsafeMutablePointer(to: &stats) { pointer in
-        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) }
-    }
-    guard status == KERN_SUCCESS else { return 0 }
-    let pages = UInt64(stats.internal_page_count) - UInt64(stats.purgeable_count) + UInt64(stats.wire_count) + UInt64(stats.compressor_page_count)
-    return pages * UInt64(vm_kernel_page_size)
-}
-
 func outerBundle(_ path: String) -> String {
     guard let range = path.range(of: ".app/") else { return path.hasSuffix(".app") ? path : "" }
     return String(path[..<range.lowerBound]) + ".app"
@@ -91,12 +75,11 @@ final class Sampler {
     private var pids = [Int32](repeating: 0, count: 8192)
     private var previousTicks: [Int32: UInt64] = [:]
     private var previousDisk: [Int32: UInt64] = [:]
+    private var previousEnergy: [Int32: UInt64] = [:]
     private var previousWall: UInt64 = 0
     private var users: [UInt32: String] = [:]
     private var known: [Int32: Known] = [:]
     private let ticksToNanoseconds: Double
-    private let cores = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
-    let memoryTotal = sysctlValue("hw.memsize", as: UInt64.self)
 
     init() {
         var timebase = mach_timebase_info_data_t()
@@ -104,7 +87,7 @@ final class Sampler {
         ticksToNanoseconds = Double(timebase.numer) / Double(max(1, timebase.denom))
     }
 
-    func read() -> ([ProcessSample], SystemSample) {
+    func read() -> [ProcessSample] {
         let byteCount = Int32(pids.count * MemoryLayout<Int32>.size)
         let got = Int(proc_listallpids(&pids, byteCount))
         let count = min(pids.count, max(0, got))
@@ -115,11 +98,13 @@ final class Sampler {
         var disk: [Int32: UInt64] = [:]
         ticks.reserveCapacity(count)
         disk.reserveCapacity(count)
+        var energy: [Int32: UInt64] = [:]
+        energy.reserveCapacity(count)
         var samples: [ProcessSample] = []
         samples.reserveCapacity(count)
         for pid in pids[0..<count] where pid > 0 {
             let identity = identify(pid)
-            var sample = ProcessSample(pid: pid, name: identity.name, bundle: identity.bundle, user: "", uid: 0, cpu: 0, memory: 0, threads: 0, diskRate: 0, cpuTimeNanoseconds: 0, known: false)
+            var sample = ProcessSample(pid: pid, name: identity.name, bundle: identity.bundle, user: "", uid: 0, cpu: 0, memory: 0, threads: 0, diskRate: 0, cpuTimeNanoseconds: 0, power: 0, known: false)
             var short = proc_bsdshortinfo()
             if proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &short, Int32(MemoryLayout<proc_bsdshortinfo>.size)) == Int32(MemoryLayout<proc_bsdshortinfo>.size) {
                 sample.uid = short.pbsi_uid
@@ -130,6 +115,10 @@ final class Sampler {
                 let io = info.ri_diskio_bytesread + info.ri_diskio_byteswritten
                 ticks[pid] = busy
                 disk[pid] = io
+                energy[pid] = info.ri_energy_nj
+                if fresh, let before = previousEnergy[pid], info.ri_energy_nj >= before {
+                    sample.power = Double(info.ri_energy_nj - before) / elapsed
+                }
                 if fresh, let before = previousTicks[pid], busy >= before {
                     sample.cpu = Double(busy - before) * ticksToNanoseconds / elapsed * 100
                 }
@@ -150,9 +139,9 @@ final class Sampler {
         known = known.filter { live.contains($0.key) }
         previousTicks = ticks
         previousDisk = disk
+        previousEnergy = energy
         previousWall = wall
-        let cpu = samples.reduce(0) { $0 + $1.cpu } / cores
-        return (samples, SystemSample(cpu: cpu, memoryUsed: usedMemory(), memoryTotal: memoryTotal))
+        return samples
     }
 
     private func identify(_ pid: Int32) -> Known {

@@ -5,7 +5,7 @@ let package = Package(
     name: "NanokeepLoom",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/TelegramMessenger/Loom", revision: "d2d5ffa"),
+        .package(url: "https://github.com/TelegramMessenger/Loom", revision: "92e6c6c"),
     ],
     targets: [
         .executableTarget(

@@ -38,45 +38,157 @@ final class Controller {
     var table = Table()
     var expanded: Set<String> = []
     var samples: [ProcessSample] = []
-    var system = SystemSample(cpu: 0, memoryUsed: 0, memoryTotal: 0)
+    let metrics = MetricsSampler()
+    var reading = MachineReading()
+    var history = History()
+    var everyone = Table()
+    var range = 3
+    var paused = false
+    let cleaner = Cleaner()
+    let inventory = Inventory()
+    let facts = MachineFacts()
+    var chip: String { facts.chip }
+    var accessPoll: Timer?
     var toastClear: DispatchWorkItem?
 
     init(view: LoomView) {
         self.view = view
         options.uid = ownUID
         view.onEmit = { [weak self] name, values in self?.handle(name, values) }
-        view.publish("machine", .string(Host.current().localizedName ?? "Mac"))
-        view.publish("chip", .string(sysctlString("machdep.cpu.brand_string") ?? "Mac"))
+        view.publish("machine", .string(facts.name))
+        view.publish("chip", .string(chip))
     }
 
     func sample(then done: (() -> Void)? = nil) {
+        if paused {
+            done?()
+            return
+        }
         queue.async {
-            let (samples, system) = self.sampler.read()
+            let samples = self.sampler.read()
+            let reading = self.metrics.read()
             DispatchQueue.main.async {
                 self.samples = samples
-                self.system = system
+                self.reading = reading
+                self.record()
                 self.publish()
                 done?()
             }
         }
     }
 
+    func record() {
+        let memory = reading.memory
+        history.append(HistoryPoint(
+            time: ProcessInfo.processInfo.systemUptime,
+            cpu: reading.cpu,
+            memory: Double(memory.used) / Double(max(1, memory.total)) * 100,
+            gpu: reading.gpu.utilization,
+            disk: reading.diskRead + reading.diskWrite,
+            network: reading.netIn + reading.netOut,
+            power: samples.reduce(0) { $0 + $1.power }
+        ))
+    }
+
     func publish() {
         table.build(samples, options)
+        everyone.build(samples, TableOptions(show: .all, uid: ownUID))
+        let memory = reading.memory
         view.publish("rows", table.rows(expanded: expanded, uid: ownUID))
         view.publish("total", .int(samples.count))
         view.publish("shownCount", .int(table.shown))
         view.publish("groupCount", .int(table.groups.count))
-        view.publish("cpu", .string(String(format: "%.1f%%", system.cpu)))
-        view.publish("memory", .string(bytes(system.memoryUsed)))
-        view.publish("cpuShare", .string(String(format: "%.0f%%", system.cpu)))
-        let share = Double(system.memoryUsed) / Double(max(1, system.memoryTotal)) * 100
-        view.publish("memoryShare", .string(String(format: "%.0f%%", share)))
-        view.publish("uptime", .string(uptimeText(Int(Date().timeIntervalSince1970) - boot)))
+        view.publish("cpu", .string(String(format: "%.1f%%", reading.cpu)))
+        view.publish("memory", .string(bytes(memory.used)))
+        view.publish("cpuShare", .string(percent(reading.cpu)))
+        view.publish("memoryShare", .string(percent(Double(memory.used) / Double(max(1, memory.total)) * 100)))
+        view.publish("gpuShare", .string(percent(reading.gpu.utilization)))
+        view.publish("diskRate", .string(rate(reading.diskRead + reading.diskWrite)))
+        view.publish("netRate", .string(rate(reading.netIn + reading.netOut)))
+        view.publish("overview", overviewValue(OverviewInput(reading: reading, history: history, range: range, chip: chip, groups: everyone.groups)))
+        let uptime = uptimeText(Int(Date().timeIntervalSince1970) - boot)
+        view.publish("uptime", .string(uptime))
+        view.publish("details", detailsValue(DetailInput(reading: reading, history: history, range: range, facts: facts, groups: everyone.groups,
+                                                         processes: samples.count, threads: samples.reduce(0) { $0 + Int($1.threads) }, uptime: uptime, power: powerSource())))
+        view.publish("about", aboutValue(facts, reading: reading, boot: boot, uptime: uptime, processes: samples.count))
+        view.publish("fullDiskAccess", .bool(fullDiskAccessGranted()))
+        view.publish("cleanup", cleaner.value(diskFree: reading.diskFree))
+        view.publish("apps", inventory.value())
         view.updateNow()
     }
 
+    func publishCleanup() {
+        view.publish("cleanup", cleaner.value(diskFree: reading.diskFree))
+        view.updateNow()
+    }
+
+    func publishApps() {
+        view.publish("apps", inventory.value())
+        view.updateNow()
+    }
+
+    func requestFullDiskAccess() {
+        let settings = ["x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]
+        if !settings.contains(where: { URL(string: $0).map { NSWorkspace.shared.open($0) } ?? false }) {
+            showToast("Couldn't open Privacy & Security")
+        }
+        accessPoll?.invalidate()
+        accessPoll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            guard let self, fullDiskAccessGranted() else { return }
+            timer.invalidate()
+            self.showToast("Full Disk Access is on")
+            self.view.publish("fullDiskAccess", true)
+            self.cleaner.scan { [weak self] in self?.publishCleanup() }
+        }
+    }
+
+    func handleSystemPages(_ name: String, _ values: [Value]) -> Bool {
+        let first: String? = if case let .string(text)? = values.first { text } else { nil }
+        switch (name, first) {
+        case ("page", "apps"?):
+            if !inventory.loaded { inventory.load { [weak self] in self?.publishApps() } }
+        case ("scan", _):
+            cleaner.scan { [weak self] in self?.publishCleanup() }
+        case ("clean", _):
+            cleaner.clean { [weak self] freed, failed in
+                guard let self else { return }
+                self.showToast(failed > 0 ? "Cleaned \(bytes(freed)), \(failed) items couldn't go" : "Cleaned \(bytes(freed))")
+                self.cleaner.scan { [weak self] in self?.publishCleanup() }
+            }
+        case let ("cleanup-select", id?):
+            if let index = cleaner.categories.firstIndex(where: { $0.spec.id == id }) { cleaner.categories[index].selected.toggle() }
+        case let ("cleanup-open", id?):
+            if let index = cleaner.categories.firstIndex(where: { $0.spec.id == id }) { cleaner.categories[index].open.toggle() }
+        case let ("cleanup-skip", path?):
+            if let index = cleaner.categories.firstIndex(where: { $0.items.contains { $0.path == path } }) {
+                if cleaner.categories[index].skipped.remove(path) == nil { cleaner.categories[index].skipped.insert(path) }
+            }
+        case let ("apps-query", text?):
+            inventory.query = text
+        case let ("apps-sort", key?):
+            inventory.sort = AppSort(rawValue: key) ?? .name
+            if values.count > 1, case let .bool(reversed) = values[1] { inventory.reversed = reversed }
+        case ("reload", _):
+            inventory.load { [weak self] in self?.publishApps() }
+        case let ("uninstall", path?):
+            showToast(inventory.remove(path))
+        case let ("reveal", path?):
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        case ("allow-access", _):
+            requestFullDiskAccess()
+        default:
+            return false
+        }
+        return true
+    }
+
     func handle(_ name: String, _ values: [Value]) {
+        if handleSystemPages(name, values) {
+            publishCleanup()
+            publishApps()
+            return
+        }
         switch (name, values.first) {
         case let ("query", .string(text)?):
             options.query = text
@@ -85,6 +197,10 @@ final class Controller {
         case let ("sort", .string(key)?):
             options.sort = Sort(rawValue: key) ?? .memory
             if values.count > 1, case let .bool(reversed) = values[1] { options.reversed = reversed }
+        case let ("range", .int(index)?):
+            range = index
+        case let ("pause", .bool(flag)?):
+            paused = flag
         case let ("toggle", .string(key)?):
             if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
         case let ("quit", .string(id)?):
@@ -178,6 +294,7 @@ if measureSeconds == nil, shotPath == nil { app.activate() }
 
 let controller = Controller(view: view)
 let appearance = AppearanceObserver(view: view)
+if let startPage { controller.handle("page", [.string(startPage)]) }
 var steady: [UInt64] = []
 var tick = 0
 
