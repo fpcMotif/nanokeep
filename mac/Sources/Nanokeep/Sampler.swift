@@ -14,6 +14,8 @@ struct ProcessSample: Encodable, Sendable {
     let memory: UInt64
     let threads: Int32
     let cpuTime: Double
+    let disk: Double
+    let bundle: String
 }
 
 private struct Fixed {
@@ -56,7 +58,7 @@ final class MachineSampler: @unchecked Sendable {
     private let lock = NSLock()
     private var lastTicks: (user: UInt64, system: UInt64, idle: UInt64)?
     private var lastCoreTicks: [(busy: UInt64, all: UInt64)] = []
-    private var lastCpuTime: [Int32: Double] = [:]
+    private var lastProcess: [Int32: (cpuTime: Double, disk: UInt64)] = [:]
     private var lastWall: Double?
     private var machineWall: Double?
     private var machinePrevious: [Int32: ProcessPrevious] = [:]
@@ -392,21 +394,26 @@ final class MachineSampler: @unchecked Sendable {
         return (down, up)
     }
 
-    private static func interfaces() -> [String] {
+    private static func interfaces() -> [InterfaceSample] {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0 else { return [] }
         defer { freeifaddrs(head) }
-        var names = Set<String>()
+        var out: [InterfaceSample] = []
         var cursor = head
         while let entry = cursor {
             let item = entry.pointee
             cursor = item.ifa_next
             let flags = Int32(item.ifa_flags)
-            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0, let address = item.ifa_addr else { continue }
-            let family = Int32(address.pointee.sa_family)
-            if family == AF_INET || family == AF_INET6 { names.insert(String(cString: item.ifa_name)) }
+            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0, let address = item.ifa_addr,
+                  Int32(address.pointee.sa_family) == AF_INET else { continue }
+            var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            let shown = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { inet in
+                withUnsafePointer(to: inet.pointee.sin_addr) { inet_ntop(AF_INET, $0, &text, socklen_t(text.count)) }
+            }
+            guard shown != nil else { continue }
+            out.append(InterfaceSample(name: String(cString: item.ifa_name), address: String(cString: text)))
         }
-        return names.sorted()
+        return out.sorted { $0.name < $1.name }
     }
 
     private func processPass(elapsed: Double) -> (count: Int, threads: Int, watts: Double, tops: Tops) {
@@ -570,7 +577,7 @@ final class MachineSampler: @unchecked Sendable {
 
     private func processes(appPids: Set<Int32>, elapsed: Double) -> [ProcessSample] {
         let pids = Self.pids()
-        var seen: [Int32: Double] = [:]
+        var seen: [Int32: (cpuTime: Double, disk: UInt64)] = [:]
         var out: [ProcessSample] = []
         out.reserveCapacity(pids.count)
         for pid in pids {
@@ -585,18 +592,31 @@ final class MachineSampler: @unchecked Sendable {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
             } == 0
             let cpuTime = hasUsage ? Double(usage.ri_user_time + usage.ri_system_time) * timebase : 0
-            seen[pid] = cpuTime
-            let cpu = elapsed > 0 ? max(0, cpuTime - (lastCpuTime[pid] ?? cpuTime)) / elapsed * 100 : 0
+            let disk = hasUsage ? usage.ri_diskio_bytesread &+ usage.ri_diskio_byteswritten : 0
+            seen[pid] = (cpuTime, disk)
+            let before = lastProcess[pid] ?? (cpuTime, disk)
+            let cpu = elapsed > 0 ? max(0, cpuTime - before.cpuTime) / elapsed * 100 : 0
+            let diskRate = elapsed > 0 && disk >= before.disk ? Double(disk - before.disk) / elapsed : 0
             let uid = bsd.pbsi_uid
             out.append(ProcessSample(
                 pid: pid, name: name(pid: pid, bsd: &bsd), user: user(uid), mine: uid == ownUid,
                 app: appPids.contains(pid), cpu: cpu,
                 memory: hasUsage ? usage.ri_phys_footprint : (hasTask ? task.pti_resident_size : 0),
-                threads: hasTask ? task.pti_threadnum : 0, cpuTime: cpuTime
+                threads: hasTask ? task.pti_threadnum : 0, cpuTime: cpuTime,
+                disk: Self.round4(diskRate), bundle: Self.bundleName(pid)
             ))
         }
-        lastCpuTime = seen
+        lastProcess = seen
         return out
+    }
+
+    private static func bundleName(_ pid: Int32) -> String {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return "" }
+        let path = String(cString: buffer)
+        guard let range = path.range(of: ".app/") else { return "" }
+        let app = path[..<range.lowerBound]
+        return app.split(separator: "/").last.map(String.init) ?? ""
     }
 
     private func name(pid: Int32, bsd: inout proc_bsdshortinfo) -> String {

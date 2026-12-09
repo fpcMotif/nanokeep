@@ -1,11 +1,21 @@
+import * as Array from "effect/Array"
+import { pipe } from "effect/Function"
+import * as Option from "effect/Option"
+import * as Record from "effect/Record"
 import { type Machine, type Range, bytes, percent, rangeSeconds, rate, split, tint, uptime, watts } from "./model"
 
 export type Stat = { label: string; value: string; note?: string }
+
 export type ChartSeries = { label: string; color: string; values: readonly number[] }
+
 export type BarItem = { label: string; fraction: number; value: string; color: string; note?: string }
+
 export type RowItem = { label: string; value: string; link?: string }
+
 export type ListItem = { name: string; badge?: string; value: string; fraction?: number }
+
 export type Segment = { label: string; value: string; fraction: number; color: string }
+
 export type Block = {
   kind: "hero" | "chart" | "bars" | "rows" | "list" | "segments" | "ring" | "text" | "button"
   caption?: string; value?: string; unit?: string; stats?: Stat[]
@@ -14,13 +24,15 @@ export type Block = {
   rows?: RowItem[]; items?: ListItem[]; segments?: Segment[]
   fraction?: number; label?: string; text?: string; action?: string
 }
+
 export type Section = {
   id: string; title: string; icon: string; tint: string; span: number
   trailing?: string; link?: string; blocks: Block[]
 }
+
 export type Dashboard = { title: string; subtitle: string; range?: string; live?: boolean; sections: Section[] }
 
-export type Context = { range: Range; live: boolean; showSerial: boolean; cleanBytes: number | null; now: number }
+export type Context = { range: Range; live: boolean; showSerial: boolean; cleanBytes: Option.Option<number> }
 
 const section = (id: string, title: string, icon: string, color: string, span: number, blocks: Block[], extra: Partial<Section> = {}): Section =>
   ({ id, title, icon, tint: color, span, blocks, ...extra })
@@ -40,10 +52,11 @@ function axis(range: Range): string[] {
 }
 
 function peak(...series: (readonly number[])[]): number {
-  let top = 0
   const n = Math.max(0, ...series.map(s => s.length))
-  for (let i = 0; i < n; i++) top = Math.max(top, series.reduce((sum, s) => sum + (s[i] ?? 0), 0))
-  return top
+  return pipe(
+    Array.makeBy(n, i => series.reduce((sum, s) => sum + Option.getOrElse(Array.get(s, i), () => 0), 0)),
+    Array.reduce(0, (a, b) => Math.max(a, b))
+  )
 }
 
 const chart = (range: Range, series: ChartSeries[], max: number): Block =>
@@ -99,11 +112,6 @@ function powerChart(m: Machine, range: Range): Block {
   return chart(range, [{ label: "Apps", color: tint.energy, values: m.charts.power }], Math.max(5, peak(m.charts.power) * 1.15))
 }
 
-const header = (title: string, subtitle: string, c: Context, timed = true): Dashboard =>
-  timed ? { title, subtitle, range: c.range, live: c.live, sections: [] } : { title, subtitle, live: c.live, sections: [] }
-
-const loading = (d: Dashboard): Dashboard => ({ ...d, sections: [] })
-
 function overview(m: Machine, c: Context): Section[] {
   const out: Section[] = [
     section("cpu", "CPU", "cpu", tint.cpu, 3, [
@@ -140,7 +148,7 @@ function overview(m: Machine, c: Context): Section[] {
       netChart(m, c.range)
     ], { link: "network" })
   ]
-  out.push(section("energy", "Energy", "bolt.fill", tint.energy, c.cleanBytes === null ? 6 : 3, [
+  out.push(section("energy", "Energy", "bolt.fill", tint.energy, Option.isNone(c.cleanBytes) ? 6 : 3, [
     hero("Apps use now", watts(m.power.apps), [
       { label: "Source", value: m.power.source },
       ...(m.power.battery === undefined ? [] : [{ label: "Battery", value: `${m.power.battery}%` }]),
@@ -148,15 +156,16 @@ function overview(m: Machine, c: Context): Section[] {
     ]),
     powerChart(m, c.range)
   ], { link: "energy" }))
-  out.push(c.cleanBytes === null
-    ? section("cleanup", "Cleanup", "sparkles", tint.pink, 6, [{
+  out.push(Option.match(c.cleanBytes, {
+    onNone: () => section("cleanup", "Cleanup", "sparkles", tint.pink, 6, [{
       kind: "button", caption: "Cleanup hasn't looked yet", text: "Find caches, logs and leftovers you can remove.",
       label: "Look now", action: "cleanup"
-    }])
-    : section("cleanup", "Cleanup", "sparkles", tint.pink, 3, [
-      hero("Found to clean", bytes(c.cleanBytes), []),
+    }]),
+    onSome: cleanBytes => section("cleanup", "Cleanup", "sparkles", tint.pink, 3, [
+      hero("Found to clean", bytes(cleanBytes), []),
       { kind: "button", text: "Review what Cleanup found.", label: "Open Cleanup", action: "cleanup" }
-    ], { link: "cleanup" }))
+    ], { link: "cleanup" })
+  }))
   return out
 }
 
@@ -179,16 +188,28 @@ function cpu(m: Machine, c: Context): Section[] {
     ], { trailing: m.chip }),
     section("cores", "Cores", "square.grid.3x3", tint.cpu, 3, [{
       kind: "bars", columns: 2,
-      groups: [group(true, `Performance · ${m.cpu.performanceCores}`), group(false, `Efficiency · ${m.cpu.efficiencyCores}`)]
-        .filter(g => g.items.length > 0)
+      groups: pipe(
+        [group(true, `Performance · ${m.cpu.performanceCores}`), group(false, `Efficiency · ${m.cpu.efficiencyCores}`)],
+        Array.filter(g => Array.isReadonlyArrayNonEmpty(g.items))
+      )
     }], { trailing: `${m.cpu.cores.length} cores` }),
     section("top", "Top Processes", "list.bullet", tint.cpu, 3, [topList(m.tops.cpu, v => `${v.toFixed(1)}%`)], { link: "processes" })
   ]
 }
 
+function pressureColorFor(pressure: number): string {
+  if (pressure < 0.5) {
+    return tint.memory
+  } else if (pressure < 0.8) {
+    return tint.wired
+  } else {
+    return tint.gpu
+  }
+}
+
 function memory(m: Machine, c: Context): Section[] {
   const t = Math.max(1, m.memory.total)
-  const pressureColor = m.memory.pressure < 0.5 ? tint.memory : m.memory.pressure < 0.8 ? tint.wired : tint.gpu
+  const pressureColor = pressureColorFor(m.memory.pressure)
   return [
     section("used", "Memory", "memorychip", tint.memory, 6, [
       hero(`In use of ${bytes(m.memory.total)}`, bytes(m.memory.used), [
@@ -198,6 +219,13 @@ function memory(m: Machine, c: Context): Section[] {
         { label: "Cached", value: bytes(m.memory.cached) },
         { label: "Swap", value: bytes(m.memory.swapUsed), note: `of ${bytes(m.memory.swapTotal)}` }
       ]),
+      { kind: "segments", segments: [
+        { label: "App", value: bytes(m.memory.app), fraction: m.memory.app / t, color: tint.memory },
+        { label: "Wired", value: bytes(m.memory.wired), fraction: m.memory.wired / t, color: tint.wired },
+        { label: "Compressed", value: bytes(m.memory.compressed), fraction: m.memory.compressed / t, color: tint.compressed },
+        { label: "Cached", value: bytes(m.memory.cached), fraction: m.memory.cached / t, color: "#8e8e93" },
+        { label: "Free", value: bytes(m.memory.free), fraction: m.memory.free / t, color: "#d1d1d6" }
+      ] },
       memoryChart(m, c.range)
     ]),
     section("breakdown", "Breakdown", "chart.pie", tint.memory, 3, [{
@@ -289,9 +317,10 @@ function network(m: Machine, c: Context): Section[] {
       netChart(m, c.range)
     ]),
     section("interfaces", "Interfaces", "point.3.connected.trianglepath.dotted", tint.network, 6, [
-      m.net.interfaces.length === 0
-        ? { kind: "text", text: "No interface is up." }
-        : { kind: "list", items: m.net.interfaces.map(name => ({ name, value: "Up" })) }
+      Array.match(m.net.interfaces, {
+        onEmpty: () => ({ kind: "text" as const, text: "No interface is connected." }),
+        onNonEmpty: items => ({ kind: "rows" as const, rows: items.map(i => ({ label: i.name, value: i.address })) })
+      })
     ])
   ]
 }
@@ -315,9 +344,10 @@ function energy(m: Machine, c: Context): Section[] {
       { label: "Thermal state", value: m.power.thermal }
     ] }]),
     section("awake", "Keeping Awake", "cup.and.saucer", tint.energy, 3, [
-      m.power.awake.length === 0
-        ? { kind: "text", text: "Nothing keeps the Mac awake." }
-        : { kind: "list", items: m.power.awake.slice(0, 8).map(a => ({ name: a.name, value: a.reason })) }
+      Array.match(m.power.awake, {
+        onEmpty: () => ({ kind: "text" as const, text: "Nothing keeps the Mac awake." }),
+        onNonEmpty: items => ({ kind: "list" as const, items: items.slice(0, 8).map(a => ({ name: a.name, value: a.reason })) })
+      })
     ], { trailing: String(m.power.awake.length) }),
     section("top", "Top Processes", "list.bullet", tint.energy, 6, [topList(m.tops.energy, watts)], { link: "processes" })
   ]
@@ -358,21 +388,23 @@ function about(m: Machine, c: Context): Section[] {
   ]
 }
 
-export function dashboard(page: string, m: Machine | null, c: Context): Dashboard | null {
-  const build = (title: string, subtitle: string, sections: (m: Machine, c: Context) => Section[], timed = true): Dashboard => {
-    const d = header(title, subtitle, c, timed)
-    return m ? { ...d, sections: sections(m, c) } : loading(d)
+export function dashboard(page: string, maybeMachine: Option.Option<Machine>, c: Context): Option.Option<Dashboard> {
+  const build = (title: string, subtitle: (m: Machine) => string, sections: (m: Machine, c: Context) => Section[], timed = true): Dashboard => {
+    const sub = Option.match(maybeMachine, { onNone: () => "", onSome: subtitle })
+    const list = Option.match(maybeMachine, { onNone: () => [] as Section[], onSome: m => sections(m, c) })
+    return timed
+      ? { title, subtitle: sub, range: c.range, live: c.live, sections: list }
+      : { title, subtitle: sub, live: c.live, sections: list }
   }
-  const chip = m?.chip ?? ""
-  switch (page) {
-    case "overview": return build("Overview", m ? `${m.machine} · ${chip}` : "", overview)
-    case "cpu": return build("CPU", m ? `${m.cpu.performanceCores} performance and ${m.cpu.efficiencyCores} efficiency cores` : "", cpu)
-    case "memory": return build("Memory", m ? `${bytes(m.memory.total)} unified memory` : "", memory)
-    case "gpu": return build("GPU", m ? `${m.gpu.cores}-core GPU` : "", gpu)
-    case "disk": return build("Disk", m ? `${m.disk.volume.name} · ${m.disk.volume.format}` : "", disk)
-    case "network": return build("Network", m ? m.net.interfaces.join(", ") : "", network)
-    case "energy": return build("Energy", m ? `On ${m.power.source}` : "", energy)
-    case "about": return build("About This Mac", m ? `${m.about.os} · ${m.about.build}` : "", about, false)
-    default: return null
+  const pages: globalThis.Record<string, () => Dashboard> = {
+    overview: () => build("Overview", m => `${m.machine} · ${m.chip}`, overview),
+    cpu: () => build("CPU", m => `${m.cpu.performanceCores} performance and ${m.cpu.efficiencyCores} efficiency cores`, cpu),
+    memory: () => build("Memory", m => `${bytes(m.memory.total)} unified memory`, memory),
+    gpu: () => build("GPU", m => `${m.gpu.cores}-core GPU`, gpu),
+    disk: () => build("Disk", m => `${m.disk.volume.name} · ${m.disk.volume.format}`, disk),
+    network: () => build("Network", m => m.net.interfaces.map(i => i.name).join(", "), network),
+    energy: () => build("Energy", m => `On ${m.power.source}`, energy),
+    about: () => build("About This Mac", m => `${m.about.os} · ${m.about.build}`, about, false)
   }
+  return Option.map(Record.get(pages, page), render => render())
 }

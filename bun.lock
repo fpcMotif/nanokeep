@@ -4,32 +4,37 @@
   "workspaces": {
     "": {
       "name": "nanokeep-mac",
+    },
+    "mac": {
+      "name": "nanokeep-mac",
       "dependencies": {
-        "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750",
-        "effect": "4.1.7",
-        "effect-swiftui": "github:tanvesh01/effect-swiftui#1754f3c0efbf252e3077d73bd05431482bfc1a65",
+        "effect": "4.2.0",
+        "effect-swiftui": "github:tanvesh01/effect-swiftui#46b051178aeb078e9150c15fcb0e8054c8d3d854",
+        "nanokeep-shared": "workspace:*",
       },
       "devDependencies": {
-        "@effect/platform-node": "4.1.7",
-        "@effect/ui-devtools": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-devtools@82a1750",
+        "@effect/platform-node": "4.2.0",
+        "@effect/ui-devtools": "4.2.0",
+        "typescript": "7.0.2",
+      },
+    },
+    "shared": {
+      "name": "nanokeep-shared",
+      "dependencies": {
+        "effect": "4.2.0",
+      },
+      "devDependencies": {
+        "@types/bun": "1.3.14",
         "typescript": "7.0.2",
       },
     },
   },
-  "overrides": {
-    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750",
-    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@82a1750",
-  },
   "packages": {
-    "@effect/platform-node": ["@effect/platform-node@4.1.7", "", { "dependencies": { "@effect/platform-node-shared": "4.1.7", "undici": "^8.13.1" }, "peerDependencies": { "effect": "^4.1.7", "redis": ">=5.1.0 <7.0.0" } }, "sha512-+hWmfkd5QtfeDKdCnyf+Vs/XK6lnNCfwXWMXWb6YOAyhAQC6qBvHNR5Tx6Lkk8l33eL8xAalHexXF64jL8ABiQ=="],
+    "@effect/platform-node": ["@effect/platform-node@4.2.0", "", { "dependencies": { "@effect/platform-node-shared": "4.2.0", "undici": "^8.14.0" }, "peerDependencies": { "effect": "^4.2.0", "redis": ">=5.1.0 <7.0.0" } }, "sha512-WkG7WrPHMqwt4qEZJ7areQD3jrCqErPsfcwpi/qqgC2aw5ylkIf5iabNxKxzVyyqkkrM6Dmp5BKwZZ+9SXQKHw=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.1.7", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.0" }, "peerDependencies": { "effect": "^4.1.7" } }, "sha512-EDnlB5zL6EW0ahVAeQAUtpuMHc/0yruMLKBsX3nC4Zn3PuG4McWv2A6Rvdk2OUSFM/OFTCclt3sKWNCvk3pEUw=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.0", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg=="],
 
-    "@effect/ui": ["@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-FA0ysjy5BJwy2I68Zt+00MSG2jmzD/5NhM8XRXEe+oEhZwyky10xwK5ti+0VY7At0wcsn3i+VZxSC1WNjzg7SA=="],
-
-    "@effect/ui-devtools": ["@effect/ui-devtools@https://pkg.pr.new/Effect-TS/ui/@effect/ui-devtools@82a1750", { "peerDependencies": { "@effect/platform-node": "^4.1.4", "@effect/ui": "^0.0.0", "@effect/ui-kit": "^0.0.0", "effect": "^4.1.4" }, "optionalPeers": ["@effect/platform-node"], "bin": { "effect-ui-devtools": "./dist/node/internal/bin.js" } }, "sha512-z8sH3EqzSnagr8yJXXnDRNzVM0gbTyXVodpYYXjX7woYzPhNekQKt1STuykkc/izWqrgvzkmrGhFm26x5ApZZg=="],
-
-    "@effect/ui-kit": ["@effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@82a1750", { "peerDependencies": { "@effect/ui": "^0.0.0", "effect": "^4.1.6" } }, "sha512-VVvuYCZqooBrK40cgmaDNSICkQQ7bvYok9nyzoWT+bXoquU/yXD1GUmeDhnyip6cobhxiQzF7jhH8l1ka3Rreg=="],
+    "@effect/ui-devtools": ["@effect/ui-devtools@4.2.0", "", { "peerDependencies": { "@effect/platform-node": "^4.2.0", "effect": "^4.2.0" }, "optionalPeers": ["@effect/platform-node"], "bin": { "effect-ui-devtools": "./dist/node/internal/bin.js" } }, "sha512-E830ux0P0YtfYFI/GgDSc3jY4J+QECp1WRvcCPzGYjxnLCIkxTJlgwuNM9V72WQOsn1L8TCLjuxEpI+c/l1BLw=="],
 
     "@redis/bloom": ["@redis/bloom@6.4.0", "", { "peerDependencies": { "@redis/client": "^6.4.0" } }, "sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ=="],
 
@@ -40,6 +45,8 @@
     "@redis/search": ["@redis/search@6.4.0", "", { "peerDependencies": { "@redis/client": "^6.4.0" } }, "sha512-B4L2OD5BMwbOYewQ9KGJfukLUkRQz1gc91TEOxz76KLeJsLbHB0XXa7sKMNoB3JURPWvhuY0PE04fHQVYZPZKg=="],
 
     "@redis/time-series": ["@redis/time-series@6.4.0", "", { "peerDependencies": { "@redis/client": "^6.4.0" } }, "sha512-5QpeIlX/r0h0//JfJ8h4/Il9i0SGHhnOkdcocOhFDp0pb8VgVCEkxeCkUx8IR3g3rlq+uiPIf4NCueveHS9Vbw=="],
+
+    "@types/bun": ["@types/bun@1.3.14", "", { "dependencies": { "bun-types": "1.3.14" } }, "sha512-h1hFqFVcvAvD9j9K7ZW7vd82aSA+rTdznZa+5bwvCwqSB1jmmfLcbIWhOLx1/+boy/xmjgCs/OMUL8hRJSmnPw=="],
 
     "@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
 
@@ -85,9 +92,15 @@
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
-    "effect": ["effect@4.1.7", "", {}, "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing=="],
+    "bun-types": ["bun-types@1.3.14", "", { "dependencies": { "@types/node": "*" } }, "sha512-4N0ig0fEomHt5R0KCFWjovxow98rIoRwKolrYdCcknNwMekCXRnWEUvgu5soYV8QXtVsrUD8B95MBOZGPvr6KQ=="],
 
-    "effect-swiftui": ["effect-swiftui@github:tanvesh01/effect-swiftui#1754f3c", { "dependencies": { "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750", "text-encoding-utf-8": "1.0.2" }, "peerDependencies": { "effect": "^4.1.7" } }, "tanvesh01-effect-swiftui-1754f3c", "sha512-S3V7RchQgOu3zW88L/qyRiO3TWWekkrdHTWI0T4IaHUXoalfPo8fmr1YZuHvZW8JDIswwKD9472KBXyX4H1LLw=="],
+    "effect": ["effect@4.2.0", "", {}, "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ=="],
+
+    "effect-swiftui": ["effect-swiftui@github:tanvesh01/effect-swiftui#46b0511", { "dependencies": { "text-encoding-utf-8": "1.0.2" }, "peerDependencies": { "effect": "^4.2.0" }, "bin": { "effect-swiftui-bundle-hot": "./scripts/bundle-hot.ts", "effect-swiftui-init": "./scripts/init.ts" } }, "tanvesh01-effect-swiftui-46b0511", "sha512-OckDXGH+idCGFrywHjY0FVr0Zhxhzk/IU76DXvn7Hkqm/XaJD+K9/J+8pahMaO+PLgaVUOGgwQYESoWD5EtEYQ=="],
+
+    "nanokeep-mac": ["nanokeep-mac@workspace:mac"],
+
+    "nanokeep-shared": ["nanokeep-shared@workspace:shared"],
 
     "redis": ["redis@6.4.0", "", { "dependencies": { "@redis/bloom": "6.4.0", "@redis/client": "6.4.0", "@redis/json": "6.4.0", "@redis/search": "6.4.0", "@redis/time-series": "6.4.0" } }, "sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg=="],
 

@@ -49,8 +49,9 @@ struct NetSample: Encodable, Sendable {
     let up: Double
     let received: UInt64
     let sent: UInt64
-    let interfaces: [String]
+    let interfaces: [InterfaceSample]
 }
+struct InterfaceSample: Encodable, Sendable { let name: String; let address: String }
 struct Assertion: Encodable, Sendable { let name: String; let reason: String }
 struct PowerSample: Encodable, Sendable {
     let apps: Double
@@ -180,7 +181,10 @@ struct ToolbarProps: Decodable {
 struct ToolbarEvent: Encodable { let action: String; let value: String? }
 
 struct TableColumnSpec: Decodable, Hashable { let key: String; let title: String; let width: Double?; let numeric: Bool }
-struct TableRow: Decodable, Hashable, Identifiable { let id: String; let cells: [String]; let tone: String? }
+struct TableRow: Decodable, Hashable, Identifiable {
+    let id: String; let cells: [String]; let tone: String?
+    let level: Int?; let expanded: Bool?; let badge: String?
+}
 struct TableProps: Decodable {
     let columns: [TableColumnSpec]
     let rows: [TableRow]
