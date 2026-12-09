@@ -46,14 +46,16 @@ final class Controller {
     var paused = false
     let cleaner = Cleaner()
     let inventory = Inventory()
-    let chip = sysctlString("machdep.cpu.brand_string") ?? "Mac"
+    let facts = MachineFacts()
+    var chip: String { facts.chip }
+    var accessPoll: Timer?
     var toastClear: DispatchWorkItem?
 
     init(view: LoomView) {
         self.view = view
         options.uid = ownUID
         view.onEmit = { [weak self] name, values in self?.handle(name, values) }
-        view.publish("machine", .string(Host.current().localizedName ?? "Mac"))
+        view.publish("machine", .string(facts.name))
         view.publish("chip", .string(chip))
     }
 
@@ -81,7 +83,7 @@ final class Controller {
             time: ProcessInfo.processInfo.systemUptime,
             cpu: reading.cpu,
             memory: Double(memory.used) / Double(max(1, memory.total)) * 100,
-            gpu: reading.gpu,
+            gpu: reading.gpu.utilization,
             disk: reading.diskRead + reading.diskWrite,
             network: reading.netIn + reading.netOut,
             power: samples.reduce(0) { $0 + $1.power }
@@ -100,11 +102,16 @@ final class Controller {
         view.publish("memory", .string(bytes(memory.used)))
         view.publish("cpuShare", .string(percent(reading.cpu)))
         view.publish("memoryShare", .string(percent(Double(memory.used) / Double(max(1, memory.total)) * 100)))
-        view.publish("gpuShare", .string(percent(reading.gpu)))
+        view.publish("gpuShare", .string(percent(reading.gpu.utilization)))
         view.publish("diskRate", .string(rate(reading.diskRead + reading.diskWrite)))
         view.publish("netRate", .string(rate(reading.netIn + reading.netOut)))
         view.publish("overview", overviewValue(OverviewInput(reading: reading, history: history, range: range, chip: chip, groups: everyone.groups)))
-        view.publish("uptime", .string(uptimeText(Int(Date().timeIntervalSince1970) - boot)))
+        let uptime = uptimeText(Int(Date().timeIntervalSince1970) - boot)
+        view.publish("uptime", .string(uptime))
+        view.publish("details", detailsValue(DetailInput(reading: reading, history: history, range: range, facts: facts, groups: everyone.groups,
+                                                         processes: samples.count, threads: samples.reduce(0) { $0 + Int($1.threads) }, uptime: uptime, power: powerSource())))
+        view.publish("about", aboutValue(facts, reading: reading, boot: boot, uptime: uptime, processes: samples.count))
+        view.publish("fullDiskAccess", .bool(fullDiskAccessGranted()))
         view.publish("cleanup", cleaner.value(diskFree: reading.diskFree))
         view.publish("apps", inventory.value())
         view.updateNow()
@@ -118,6 +125,22 @@ final class Controller {
     func publishApps() {
         view.publish("apps", inventory.value())
         view.updateNow()
+    }
+
+    func requestFullDiskAccess() {
+        let settings = ["x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles",
+                        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]
+        if !settings.contains(where: { URL(string: $0).map { NSWorkspace.shared.open($0) } ?? false }) {
+            showToast("Couldn't open Privacy & Security")
+        }
+        accessPoll?.invalidate()
+        accessPoll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            guard let self, fullDiskAccessGranted() else { return }
+            timer.invalidate()
+            self.showToast("Full Disk Access is on")
+            self.view.publish("fullDiskAccess", true)
+            self.cleaner.scan { [weak self] in self?.publishCleanup() }
+        }
     }
 
     func handleSystemPages(_ name: String, _ values: [Value]) -> Bool {
@@ -152,6 +175,8 @@ final class Controller {
             showToast(inventory.remove(path))
         case let ("reveal", path?):
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        case ("allow-access", _):
+            requestFullDiskAccess()
         default:
             return false
         }

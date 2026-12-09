@@ -2,8 +2,9 @@ test "the sidebar switches pages" {
     expect(element("processes").exists)
     tap("nav-cpu")
     expect(state("page") == "cpu")
-    expect(element("placeholder-CPU").exists && !element("processes").exists)
-    tap("open-processes")
+    expect(element("detail-cpu").exists && !element("processes").exists)
+    expectEvent("page", args: ["cpu"])
+    tap("nav-processes")
     expect(state("page") == "processes")
 }
 
@@ -67,7 +68,7 @@ test "a search with no match shows the empty state" {
 
 test "an overview tile opens its page" {
     scenario("overview")
-    expect(element("tile-cpu").exists && element("tile-energy").exists && !element("placeholder-Overview").exists)
+    expect(element("tile-cpu").exists && element("tile-energy").exists && element("overview").exists)
     expect(contains(element("tile-memory").text, "20.3"))
     tap("tile-gpu")
     expect(state("page") == "gpu")
@@ -155,4 +156,59 @@ test "the cleanup card starts a scan on the Cleanup page" {
     tap("scan")
     expectEvent("scan")
     expect(state("page") == "cleanup")
+}
+
+test "the CPU page shows load, cores and the top processes" {
+    scenario("cpu")
+    expect(element("detail-cpu").exists && element("chart-cpu").exists)
+    expect(element("row-cpu-core-1").exists && contains(element("row-cpu-core-1").text, "67%"))
+    expect(element("row-cpu-threads").exists && element("top-cpu").exists)
+    tap("show-all-cpu")
+    expect(state("page") == "processes")
+}
+
+test "the Memory page shows types and pressure" {
+    scenario("memory")
+    expect(element("detail-memory").exists && contains(element("panel-pressure").text, "Normal"))
+    expect(element("row-memory-app").exists && element("top-memory").exists)
+}
+
+test "the GPU page shows engines and no process list" {
+    scenario("gpu")
+    expect(element("detail-gpu").exists && element("row-gpu-renderer").exists && !element("top-gpu").exists)
+}
+
+test "the Disk page shows the volume and the busiest process" {
+    scenario("disk")
+    expect(element("detail-disk").exists && element("row-disk-used").exists && contains(element("top-disk").text, "mds"))
+}
+
+test "the Network page lists interfaces" {
+    scenario("network")
+    expect(element("detail-network").exists && contains(element("row-network-if-en0").text, "en0") && !element("top-network").exists)
+}
+
+test "the Energy page shows the power source and the range reaches the host" {
+    scenario("energy")
+    expect(element("detail-energy").exists && contains(element("panel-source").text, "Power adapter"))
+    select("range", 1)
+    expectEvent("range", args: [1])
+}
+
+test "About shows the Mac and hides the serial until asked" {
+    scenario("about")
+    expect(element("about-hero").exists && contains(element("about-hero").text, "macOS 27.3"))
+    expect(element("row-cpu-chip").exists && element("row-network-display-0").exists)
+    expect(!element("serial").exists)
+    tap("show-serial")
+    expect(contains(element("serial").text, "ABC123XYZ"))
+}
+
+test "without Full Disk Access, Cleanup offers to open the settings" {
+    scenario("no-access")
+    expect(element("access-panel").exists)
+    tap("allow-access")
+    expectEvent("allow-access")
+    set(fullDiskAccess: true)
+    expect(!element("access-panel").exists)
 }

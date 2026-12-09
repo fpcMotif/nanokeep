@@ -26,12 +26,12 @@ func thermalTitle(_ state: ProcessInfo.ThermalState) -> String {
     }
 }
 
-private func split(_ text: String) -> (String, String) {
+func split(_ text: String) -> (String, String) {
     guard let space = text.lastIndex(of: " ") else { return (text, "") }
     return (String(text[..<space]), String(text[text.index(after: space)...]))
 }
 
-private func stat(_ label: String, _ value: String) -> Value {
+func stat(_ label: String, _ value: String) -> Value {
     ["label": .string(label), "value": .string(value)]
 }
 
@@ -73,8 +73,8 @@ func overviewValue(_ input: OverviewInput) -> Value {
         tile("memory", icon: "memorychip", title: "Memory", label: "In use of \(bytes(memory.total))", value: split(bytes(memory.used)),
              stats: [stat("App", bytes(memory.app)), stat("Wired", bytes(memory.wired)), stat("Compressed", bytes(memory.compressed))],
              bars: h.bars(span, \.memory, columns: barColumns, ceiling: 100)),
-        tile("gpu", icon: "cube", title: "GPU", label: input.chip, value: (String(format: "%.1f", r.gpu), "%"),
-             stats: [stat("Memory", bytes(r.gpuMemory)), stat("Average", percent(h.average(span, \.gpu))), stat("Peak", percent(h.peak(span, \.gpu)))],
+        tile("gpu", icon: "cube", title: "GPU", label: input.chip, value: (String(format: "%.1f", r.gpu.utilization), "%"),
+             stats: [stat("Memory", bytes(r.gpu.memory)), stat("Average", percent(h.average(span, \.gpu))), stat("Peak", percent(h.peak(span, \.gpu)))],
              bars: h.bars(span, \.gpu, columns: barColumns, ceiling: 100)),
         tile("disk", icon: "internaldrive", title: "Disk", label: "Free of \(bytes(r.diskTotal))", value: split(bytes(r.diskFree)),
              stats: [stat("Reading", rate(r.diskRead)), stat("Writing", rate(r.diskWrite)), stat("Written", bytes(r.diskWritten))],

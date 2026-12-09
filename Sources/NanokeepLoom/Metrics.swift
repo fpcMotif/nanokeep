@@ -16,27 +16,51 @@ struct MemoryBreakdown {
 struct MachineReading {
     var cpuUser: Double = 0
     var cpuSystem: Double = 0
+    var cores: [Double] = []
+    var load: [Double] = [0, 0, 0]
     var memory = MemoryBreakdown()
-    var gpu: Double = 0
-    var gpuMemory: UInt64 = 0
+    var swapUsed: UInt64 = 0
+    var swapTotal: UInt64 = 0
+    var pressure = "Normal"
+    var gpu = GPUReading()
     var diskFree: UInt64 = 0
     var diskTotal: UInt64 = 0
     var diskRead: Double = 0
     var diskWrite: Double = 0
+    var diskReadTotal: UInt64 = 0
     var diskWritten: UInt64 = 0
     var netIn: Double = 0
     var netOut: Double = 0
     var netReceived: UInt64 = 0
     var netSent: UInt64 = 0
+    var interfaces: [NetworkInterface] = []
     var thermal = ProcessInfo.ThermalState.nominal
 
     var cpu: Double { cpuUser + cpuSystem }
 }
 
+struct GPUReading {
+    var utilization: Double = 0
+    var renderer: Double = 0
+    var tiler: Double = 0
+    var memory: UInt64 = 0
+    var cores = 0
+}
+
+struct NetworkInterface {
+    var name: String
+    var received: UInt64
+    var sent: UInt64
+}
+
+private struct CoreTicks {
+    var user: UInt64
+    var system: UInt64
+    var all: UInt64
+}
+
 private struct Counters {
-    var cpuUser: UInt64 = 0
-    var cpuSystem: UInt64 = 0
-    var cpuAll: UInt64 = 0
+    var cores: [CoreTicks] = []
     var diskRead: UInt64 = 0
     var diskWritten: UInt64 = 0
     var netIn: UInt64 = 0
@@ -52,18 +76,29 @@ final class MetricsSampler {
     func read() -> MachineReading {
         var now = Counters(wall: ProcessInfo.processInfo.systemUptime)
         var reading = MachineReading()
-        readCPU(&now)
+        now.cores = coreTicks()
         let disk = diskBytes()
         now.diskRead = disk.read
         now.diskWritten = disk.written
-        let net = networkBytes()
-        now.netIn = net.in
-        now.netOut = net.out
+        reading.interfaces = networkInterfaces()
+        now.netIn = reading.interfaces.reduce(0) { $0 + $1.received }
+        now.netOut = reading.interfaces.reduce(0) { $0 + $1.sent }
         if let before = previous {
-            let all = Double(now.cpuAll &- before.cpuAll)
+            var user: UInt64 = 0
+            var system: UInt64 = 0
+            var all: UInt64 = 0
+            for (core, last) in zip(now.cores, before.cores) {
+                let du = core.user &- last.user
+                let ds = core.system &- last.system
+                let da = core.all &- last.all
+                reading.cores.append(da > 0 ? Double(du + ds) / Double(da) * 100 : 0)
+                user += du
+                system += ds
+                all += da
+            }
             if all > 0 {
-                reading.cpuUser = Double(now.cpuUser &- before.cpuUser) / all * 100
-                reading.cpuSystem = Double(now.cpuSystem &- before.cpuSystem) / all * 100
+                reading.cpuUser = Double(user) / Double(all) * 100
+                reading.cpuSystem = Double(system) / Double(all) * 100
             }
             let wall = now.wall - before.wall
             if wall > 0 {
@@ -74,10 +109,22 @@ final class MetricsSampler {
             }
         }
         previous = now
+        if reading.cores.isEmpty { reading.cores = now.cores.map { _ in 0 } }
+        getloadavg(&reading.load, 3)
         reading.memory = memoryBreakdown()
-        let gpu = gpuStatistics()
-        reading.gpu = gpu.utilization
-        reading.gpuMemory = gpu.memory
+        var swap = xsw_usage()
+        var swapSize = MemoryLayout<xsw_usage>.size
+        if sysctlbyname("vm.swapusage", &swap, &swapSize, nil, 0) == 0 {
+            reading.swapUsed = swap.xsu_used
+            reading.swapTotal = swap.xsu_total
+        }
+        switch sysctlValue("kern.memorystatus_vm_pressure_level", as: Int32.self) {
+        case 4: reading.pressure = "Critical"
+        case 2: reading.pressure = "Warning"
+        default: reading.pressure = "Normal"
+        }
+        reading.gpu = gpuStatistics()
+        reading.diskReadTotal = now.diskRead
         reading.diskWritten = now.diskWritten
         reading.netReceived = now.netIn
         reading.netSent = now.netOut
@@ -94,19 +141,19 @@ final class MetricsSampler {
         now >= before ? Double(now - before) / seconds : 0
     }
 
-    private func readCPU(_ counters: inout Counters) {
-        var load = host_cpu_load_info()
-        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)
-        let status = withUnsafeMutablePointer(to: &load) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count) }
+    private func coreTicks() -> [CoreTicks] {
+        var processors: natural_t = 0
+        var info: processor_info_array_t?
+        var count: mach_msg_type_number_t = 0
+        guard host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &processors, &info, &count) == KERN_SUCCESS, let info else { return [] }
+        defer { vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: info)), vm_size_t(Int(count) * MemoryLayout<integer_t>.stride)) }
+        return (0..<Int(processors)).map { index in
+            let base = index * Int(CPU_STATE_MAX)
+            let user = UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_USER)])) + UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)]))
+            let system = UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)]))
+            let idle = UInt64(UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)]))
+            return CoreTicks(user: user, system: system, all: user + system + idle)
         }
-        guard status == KERN_SUCCESS else { return }
-        let user = UInt64(load.cpu_ticks.0) + UInt64(load.cpu_ticks.3)
-        let system = UInt64(load.cpu_ticks.1)
-        let idle = UInt64(load.cpu_ticks.2)
-        counters.cpuUser = user
-        counters.cpuSystem = system
-        counters.cpuAll = user + system + idle
     }
 
     private func memoryBreakdown() -> MemoryBreakdown {
@@ -147,15 +194,19 @@ private func registryDictionary(_ entry: io_registry_entry_t, _ key: String) -> 
     IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSDictionary
 }
 
-func gpuStatistics() -> (utilization: Double, memory: UInt64) {
-    var utilization = 0.0
-    var memory: UInt64 = 0
+func gpuStatistics() -> GPUReading {
+    var gpu = GPUReading()
     eachService("IOAccelerator") { entry in
+        if let cores = IORegistryEntryCreateCFProperty(entry, "gpu-core-count" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber {
+            gpu.cores = cores.intValue
+        }
         guard let stats = registryDictionary(entry, "PerformanceStatistics") else { return }
-        utilization = Double(registryInt(stats, "Device Utilization %"))
-        memory = UInt64(max(0, registryInt(stats, "In use system memory")))
+        gpu.utilization = Double(registryInt(stats, "Device Utilization %"))
+        gpu.renderer = Double(registryInt(stats, "Renderer Utilization %"))
+        gpu.tiler = Double(registryInt(stats, "Tiler Utilization %"))
+        gpu.memory = UInt64(max(0, registryInt(stats, "In use system memory")))
     }
-    return (utilization, memory)
+    return gpu
 }
 
 func diskBytes() -> (read: UInt64, written: UInt64) {
@@ -169,15 +220,14 @@ func diskBytes() -> (read: UInt64, written: UInt64) {
     return (read, written)
 }
 
-func networkBytes() -> (in: UInt64, out: UInt64) {
+func networkInterfaces() -> [NetworkInterface] {
     var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
     var length = 0
-    guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else { return (0, 0) }
+    guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else { return [] }
     var buffer = [UInt8](repeating: 0, count: length + 4096)
     length = buffer.count
-    guard sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0 else { return (0, 0) }
-    var received: UInt64 = 0
-    var sent: UInt64 = 0
+    guard sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0 else { return [] }
+    var found: [NetworkInterface] = []
     buffer.withUnsafeBytes { raw in
         var offset = 0
         while offset + MemoryLayout<if_msghdr>.size <= length {
@@ -187,14 +237,15 @@ func networkBytes() -> (in: UInt64, out: UInt64) {
             if Int32(header.ifm_type) == RTM_IFINFO2, offset + MemoryLayout<if_msghdr2>.size <= length {
                 let info = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
                 if info.ifm_flags & IFF_UP != 0, info.ifm_flags & IFF_LOOPBACK == 0 {
-                    received += info.ifm_data.ifi_ibytes
-                    sent += info.ifm_data.ifi_obytes
+                    var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+                    let label = if_indextoname(UInt32(info.ifm_index), &name) != nil ? String(cString: name) : "if\(info.ifm_index)"
+                    found.append(NetworkInterface(name: label, received: info.ifm_data.ifi_ibytes, sent: info.ifm_data.ifi_obytes))
                 }
             }
             offset += size
         }
     }
-    return (received, sent)
+    return found
 }
 
 struct HistoryPoint {

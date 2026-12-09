@@ -33,10 +33,20 @@ state appSort = "name"
 state appReversed = false
 state appSelected = ""
 state appSelectedName = ""
+state fullDiskAccess = true
+state serialShown = false
+state details = ["cpu": ["title": "CPU", "subtitle": "", "icon": "cpu", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "memory": ["title": "Memory", "subtitle": "", "icon": "memorychip", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "gpu": ["title": "GPU", "subtitle": "", "icon": "cube", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "disk": ["title": "Disk", "subtitle": "", "icon": "internaldrive", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "network": ["title": "Network", "subtitle": "", "icon": "network", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]],
+    "energy": ["title": "Energy", "subtitle": "", "icon": "bolt.fill", "chart": "", "value": "", "unit": "", "stats": [], "bars": [], "axis": [], "panels": [], "top": ["title": "", "rows": []]]]
+state about = ["name": "Mac", "summary": "", "system": "", "build": "", "uptime": "", "serial": "", "hardware": [], "software": [], "displays": [], "storage": []]
 
 func figure(id) = id == "processes" ? "\(total)" : id == "cpu" ? cpuShare : id == "memory" ? memoryShare : id == "gpu" ? gpuShare : id == "disk" ? diskRate : id == "network" ? netRate : id == "apps" ? (apps.loaded ? "\(apps.count)" : "") : id == "cleanup" ? cleanup.badge : ""
 func tone(id) = id == "memory" || id == "disk" || id == "app" || id == "packages" || id == "logs" ? .sand : id == "network" || id == "compressed" || id == "developer" || id == "temporary" ? .lime : id == "energy" || id == "agents" || id == "trash" ? .yellow : id == "cached" ? .muted : id == "free" ? .track : .accent
 func go(id) { withAnimation(0.32) { page = id }; emit("page", id) }
+func pane(id) = id == "cpu" ? details.cpu : id == "memory" ? details.memory : id == "gpu" ? details.gpu : id == "disk" ? details.disk : id == "network" ? details.network : details.energy
 func askFor(kind) { withAnimation(0.2) { confirm = kind } }
 func appHead(key) {
     withAnimation(0.2) { appReversed = appSort == key ? !appReversed : false; appSort = key }
@@ -98,18 +108,120 @@ component Cell(value, width, tone = .text) {
     HStack(spacing: 0) { Spacer(); Text(value).font(size: 12).monospaced().color(tone).lineLimit(1) }.padding(h: 6).frame(width: width)
 }
 
-component Placeholder(title) {
-    VStack(spacing: 0, alignment: .leading) {
-        Text(title).font(size: 17, weight: .bold).padding(h: 20).frame(height: 60)
-        VStack(spacing: 10) {
+component KeyRow(r, id) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 8) {
+            Text(r.label).font(size: 12.5).color(r.share >= 0 ? .text : .muted).lineLimit(1)
             Spacer()
-            Image("hammer").color(.faint).frame(width: 28, height: 28)
-            Text("\(title) is not built in the Loom spike yet").font(size: 13, weight: .medium).color(.muted)
-            Text("The Processes page is the one page ported so far.").font(size: 12).color(.faint)
-            Button("Open Processes") { go("processes") }.background(.accent).color(.accentText).cornerRadius(8).id("open-processes")
-            Spacer()
-        }.fillWidth().grow()
-    }.fillWidth().fillHeight().transition(.fade).id("placeholder-\(title)")
+            Text(r.value).font(size: 12.5, weight: r.share >= 0 ? .regular : .semibold).monospaced().lineLimit(1).counter()
+        }
+        if r.share >= 0 {
+            ZStack(alignment: .leading) {
+                Rect().fill(tone(id), opacity: 0.14).fillWidth().frame(height: 4).cornerRadius(2)
+                Rect().fill(tone(id)).frame(width: "\(max(1, r.share * 100))%", height: 4).cornerRadius(2).animation(duration: 0.45, curve: "easeOut")
+            }.fillWidth()
+        }
+    }.id("row-\(id)-\(r.id)")
+}
+
+component DetailPage(id, d) {
+    VStack(spacing: 0) {
+        PageHeader(title: d.title, subtitle: d.subtitle)
+        ScrollView {
+            VStack(spacing: 14) {
+                VStack(spacing: 14, alignment: .leading) {
+                    CardHead(icon: d.icon, id: id, title: d.chart)
+                    HStack(spacing: 20, alignment: .top) {
+                        VStack(spacing: 2, alignment: .leading) {
+                            Text("Now").font(size: 11.5).color(.muted)
+                            HStack(spacing: 3, alignment: .firstBaseline) {
+                                Text(d.value).font(size: 34, weight: .bold).counter()
+                                Text(d.unit).font(size: 15, weight: .medium).color(.muted)
+                            }
+                        }.frame(width: 170, alignment: .leading)
+                        for s in slice(d.stats, 0, 4) key s.label { Stat(label: s.label, value: s.value) }
+                    }
+                    VStack(spacing: 6) {
+                        HStack(spacing: 3, alignment: .bottom) {
+                            for v, i in slice(d.bars, 0, 60) key i { Rect().fill(tone(id)).frame(height: max(2, v * 120)).grow().cornerRadius(1).animation(duration: 0.4, curve: "easeOut") }
+                        }.frame(height: 124).fillWidth()
+                        HStack(spacing: 0) {
+                            for a, i in slice(d.axis, 0, 5) key i { Text(a).font(size: 11).color(.muted); if i < 4 { Spacer() } }
+                        }
+                    }.padding(12).fillWidth().background(tone(id), opacity: 0.08).cornerRadius(10).id("chart-\(id)")
+                }.padding(16).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5)
+                HStack(spacing: 14, alignment: .top) {
+                    for p in slice(d.panels, 0, 2) key p.id {
+                        Panel(id: "panel-\(p.id)") {
+                            CardHead(icon: p.icon, id: id, title: p.title, note: p.note)
+                            for r in slice(p.rows, 0, 32) key r.id { KeyRow(r: r, id: id) }
+                        }
+                    }
+                }
+                if count(d.top.rows) > 0 {
+                    VStack(spacing: 12, alignment: .leading) {
+                        HStack(spacing: 8) {
+                            CardHead(icon: d.icon, id: id, title: d.top.title).grow()
+                            Text("Show All").font(size: 12.5, weight: .medium).color(.accent).onTap { go("processes") }.id("show-all-\(id)")
+                        }
+                        for r in slice(d.top.rows, 0, 5) key r.id { KeyRow(r: r, id: id) }
+                    }.padding(14).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).id("top-\(id)")
+                }
+            }.padding(leading: 20, trailing: 20, bottom: 20)
+        }.grow()
+    }.fillWidth().fillHeight().transition(.fade).id("detail-\(id)")
+}
+
+component AboutPage() {
+    VStack(spacing: 0) {
+        VStack(spacing: 2, alignment: .leading) {
+            Text("About This Mac").font(size: 17, weight: .bold)
+            Text(about.name).font(size: 11.5).color(.muted)
+        }.padding(h: 20).frame(height: 60, alignment: .leading).fillWidth()
+        ScrollView {
+            VStack(spacing: 14) {
+                HStack(spacing: 24) {
+                    ZStack { Image("desktopcomputer").color(.muted).frame(width: 52, height: 52) }.frame(width: 96, height: 96).background(.fill).cornerRadius(22)
+                    VStack(spacing: 8, alignment: .leading) {
+                        Text(about.name).font(size: 26, weight: .bold)
+                        Text(about.summary).font(size: 13).color(.muted)
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) { Image("apple.logo").color(.muted).frame(width: 12, height: 12); Text(about.system).font(size: 12, weight: .semibold); Text(about.build).font(size: 12).color(.muted) }
+                                .padding(h: 10, v: 5).background(.fill).cornerRadius(999)
+                            HStack(spacing: 6) { Image("clock").color(.muted).frame(width: 12, height: 12); Text("Up").font(size: 12, weight: .semibold); Text(about.uptime).font(size: 12).color(.muted).counter() }
+                                .padding(h: 10, v: 5).background(.fill).cornerRadius(999)
+                        }
+                    }.grow()
+                }.padding(20).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).id("about-hero")
+                HStack(spacing: 14, alignment: .top) {
+                    Panel(id: "about-hardware") {
+                        CardHead(icon: "cpu", id: "cpu", title: "Hardware")
+                        for r in slice(about.hardware, 0, 12) key r.id { KeyRow(r: r, id: "cpu") }
+                        HStack(spacing: 8) {
+                            Text("Serial number").font(size: 12.5).color(.muted)
+                            Spacer()
+                            if serialShown { Text(about.serial).font(size: 12.5, weight: .semibold).monospaced().id("serial") }
+                            else { Text("Show").font(size: 12.5, weight: .medium).color(.accent).onTap { serialShown = true }.id("show-serial") }
+                        }
+                    }
+                    Panel(id: "about-software") {
+                        CardHead(icon: "apple.logo", id: "cached", title: "Software")
+                        for r in slice(about.software, 0, 12) key r.id { KeyRow(r: r, id: "cached") }
+                    }
+                }
+                HStack(spacing: 14, alignment: .top) {
+                    Panel(id: "about-displays") {
+                        CardHead(icon: "display", id: "network", title: "Displays")
+                        for r in slice(about.displays, 0, 8) key r.id { KeyRow(r: r, id: "network") }
+                    }
+                    Panel(id: "about-storage") {
+                        CardHead(icon: "internaldrive", id: "disk", title: "Storage")
+                        for r in slice(about.storage, 0, 8) key r.id { KeyRow(r: r, id: "disk") }
+                    }
+                }
+            }.padding(leading: 20, trailing: 20, bottom: 20)
+        }.grow()
+    }.fillWidth().fillHeight().transition(.fade).id("about")
 }
 
 component PageHeader(title, subtitle) {
@@ -299,6 +411,17 @@ component CleanupPage() {
                 Spacer()
             }
         }.padding(18).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).margin(h: 20).id("cleanup-summary")
+
+        if !fullDiskAccess {
+            HStack(spacing: 12) {
+                ZStack { Image("lock.shield").color(.yellow).frame(width: 15, height: 15) }.frame(width: 30, height: 30).background(.yellow, opacity: 0.14).cornerRadius(8)
+                VStack(spacing: 2, alignment: .leading) {
+                    Text("Full Disk Access is off").font(size: 13, weight: .semibold)
+                    Text("Without it, Cleanup can't look in Downloads or the Trash. Turn nanokeep on in Privacy & Security, and the scan runs again.").font(size: 12).color(.muted).lineLimit(2)
+                }.grow()
+                Button("Allow Full Disk Access") { emit("allow-access") }.background(.card).color(.text).border(.separator, 1).cornerRadius(8).id("allow-access")
+            }.padding(14).fillWidth().background(.card).cornerRadius(14).border(.separator, 0.5).margin(leading: 20, trailing: 20, top: 12).transition(.fade).id("access-panel")
+        }
 
         HStack(spacing: 0) {
             Text("Name").font(size: 11.5, weight: .medium).color(.muted).padding(leading: 16).grow()
@@ -513,15 +636,10 @@ ZStack {
                     }.padding(h: 20).frame(height: 28)
                 }.fillWidth().fillHeight().transition(.fade).id("processes")
             } else if page == "overview" { OverviewPage() }
-            else if page == "cpu" { Placeholder(title: "CPU") }
-            else if page == "memory" { Placeholder(title: "Memory") }
-            else if page == "gpu" { Placeholder(title: "GPU") }
-            else if page == "disk" { Placeholder(title: "Disk") }
-            else if page == "network" { Placeholder(title: "Network") }
-            else if page == "energy" { Placeholder(title: "Energy") }
+            else if page == "cpu" || page == "memory" || page == "gpu" || page == "disk" || page == "network" || page == "energy" { DetailPage(id: page, d: pane(page)) }
             else if page == "apps" { AppsPage() }
             else if page == "cleanup" { CleanupPage() }
-            else { Placeholder(title: "About This Mac") }
+            else { AboutPage() }
         }.grow().fillHeight().clip()
     }.fillWidth().fillHeight().background(.background)
 
