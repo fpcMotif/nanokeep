@@ -1,0 +1,7 @@
+{
+  "name": "nanokeep",
+  "identifier": "com.fpcmotif.nanokeep.mygo",
+  "version": "0.1.0",
+  "main": "./cmd/nanokeep",
+  "out": "build"
+}
