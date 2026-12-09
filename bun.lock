@@ -5,6 +5,19 @@
     "": {
       "name": "nanokeep-mac",
     },
+    "appkit": {
+      "name": "nanokeep-appkit",
+      "dependencies": {
+        "@nativescript/macos-node-api": "0.5.0-beta.0",
+        "@nstudio/nativescript-effect-ui": "github:fpcMotif/ns-effect-ui#3a0020facff82a55b4d548a2fa85a59fee5dba2f",
+        "effect": "4.2.0",
+        "nanokeep-shared": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "1.3.14",
+        "typescript": "7.0.2",
+      },
+    },
     "mac": {
       "name": "nanokeep-mac",
       "dependencies": {
@@ -34,7 +47,17 @@
 
     "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.0", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg=="],
 
+    "@effect/ui": ["@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@5cb34b2", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-bECkau3b63+WzVycDxFir02tl9wR0LSJjfX5JMdlGz8qaA+37eNts+ciu7rhiYHrC7xpUkfsbVwt0JA/pB/UIA=="],
+
     "@effect/ui-devtools": ["@effect/ui-devtools@4.2.0", "", { "peerDependencies": { "@effect/platform-node": "^4.2.0", "effect": "^4.2.0" }, "optionalPeers": ["@effect/platform-node"], "bin": { "effect-ui-devtools": "./dist/node/internal/bin.js" } }, "sha512-E830ux0P0YtfYFI/GgDSc3jY4J+QECp1WRvcCPzGYjxnLCIkxTJlgwuNM9V72WQOsn1L8TCLjuxEpI+c/l1BLw=="],
+
+    "@effect/ui-kit": ["@effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@5cb34b2", { "peerDependencies": { "@effect/ui": "^0.0.0", "effect": "^4.1.6" } }, "sha512-ySVVXCTzyKjWzyHjtnyOt5HZcSztEOWnXf3A3ZMeZhIq/wV4HtRXdIBbI6ARVSYHGleSY8/0Vs8DfIofH7IafQ=="],
+
+    "@nativescript/macos-node-api": ["@nativescript/macos-node-api@0.5.0-beta.0", "", { "dependencies": { "@nativescript/objc-node-api": "^1.0.0-alpha.7" } }, "sha512-feYWtaGO50IfEkqoqWhpsxs2ZvoBCWg5yRKoYjCgPXHWQ/W1Sjb7ack7opq7A4sxv5Z1h1Qfr/Q1UyYIUmg6Kg=="],
+
+    "@nativescript/objc-node-api": ["@nativescript/objc-node-api@1.0.0-alpha.7", "", {}, "sha512-HCkKX46wmc/Oe+Td958HeRmlqKCKmzeeIm0Kofb8aU+6WqjslLK8xGj6HLQT1SyzLWNQdr3dYp7PLFixMjBymw=="],
+
+    "@nstudio/nativescript-effect-ui": ["ns-effect-ui@github:fpcMotif/ns-effect-ui#3a0020f", { "dependencies": { "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@5cb34b2", "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@5cb34b2", "effect": "^4.1.6" } }, "fpcMotif-ns-effect-ui-3a0020f", "sha512-5nuh9djb/DMlecCvLGT80a87fHvyfmU6Np4xES30TIt8xcbfRmkz6Veh21U1x7zEV8D0gpMRZJw44myXs0NKPA=="],
 
     "@redis/bloom": ["@redis/bloom@6.4.0", "", { "peerDependencies": { "@redis/client": "^6.4.0" } }, "sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ=="],
 
@@ -97,6 +120,8 @@
     "effect": ["effect@4.2.0", "", {}, "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ=="],
 
     "effect-swiftui": ["effect-swiftui@github:tanvesh01/effect-swiftui#46b0511", { "dependencies": { "text-encoding-utf-8": "1.0.2" }, "peerDependencies": { "effect": "^4.2.0" }, "bin": { "effect-swiftui-bundle-hot": "./scripts/bundle-hot.ts", "effect-swiftui-init": "./scripts/init.ts" } }, "tanvesh01-effect-swiftui-46b0511", "sha512-OckDXGH+idCGFrywHjY0FVr0Zhxhzk/IU76DXvn7Hkqm/XaJD+K9/J+8pahMaO+PLgaVUOGgwQYESoWD5EtEYQ=="],
+
+    "nanokeep-appkit": ["nanokeep-appkit@workspace:appkit"],
 
     "nanokeep-mac": ["nanokeep-mac@workspace:mac"],
 

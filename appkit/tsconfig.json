@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": ["bun"],
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@effect/ui": ["./node_modules/effect/dist/ui/index.d.ts"],
+      "@effect/ui/*": ["./node_modules/effect/dist/ui/*.d.ts", "./node_modules/effect/dist/ui/*/index.d.ts"],
+      "@nstudio/nativescript-effect-ui/macos": ["./node_modules/@nstudio/nativescript-effect-ui/packages/effect-ui/src/macos/index.ts"]
+    }
+  },
+  "include": ["src", "test", "build.ts"]
+}
