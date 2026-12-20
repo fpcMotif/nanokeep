@@ -92,18 +92,78 @@ pub fn isClean(gpa: std.mem.Allocator, path: []const u8) bool {
     return st.code == 0 and std.mem.trim(u8, st.out, " \n").len == 0;
 }
 
-pub fn find(gpa: std.mem.Allocator, home: []const u8) !std.ArrayList(Found) {
-    var dirs = try candidates(gpa, home);
-    defer {
-        for (dirs.items) |p| gpa.free(p);
-        dirs.deinit(gpa);
+const probe_threads = 8;
+
+fn fanOut(comptime T: type, items: []T, comptime func: fn (*T) void) void {
+    if (items.len == 0) return;
+    const Ctx = struct {
+        items: []T,
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn work(c: *@This()) void {
+            for (0..c.items.len) |_| {
+                const i = c.next.fetchAdd(1, .monotonic);
+                if (i >= c.items.len) return;
+                func(&c.items[i]);
+            }
+        }
+    };
+    var ctx: Ctx = .{ .items = items };
+    const spawn_n = @min(probe_threads - 1, items.len - 1);
+    var helpers: [probe_threads - 1]?std.Thread = @splat(null);
+    for (helpers[0..spawn_n]) |*t| t.* = std.Thread.spawn(.{}, Ctx.work, .{&ctx}) catch null;
+    ctx.work();
+    for (helpers[0..spawn_n]) |t| if (t) |th| th.join();
+}
+
+const Listing = struct { dir: []const u8, text: ?[]u8 = null };
+
+fn listOne(l: *Listing) void {
+    const gpa = std.heap.page_allocator;
+    const out = run.capture(gpa, &.{ git, "-C", l.dir, "worktree", "list", "--porcelain" }) catch return;
+    if (out.code != 0) return out.deinit(gpa);
+    l.text = out.out;
+}
+
+const Probe = struct { path: [:0]const u8, ok: bool = false };
+
+fn probeOne(p: *Probe) void {
+    const gpa = std.heap.page_allocator;
+    p.ok = access(p.path, F_OK) == 0 and isClean(gpa, p.path);
+}
+
+const Cand = struct { path: [:0]u8, repo: []const u8 };
+
+fn gather(
+    gpa: std.mem.Allocator,
+    listings: []const Listing,
+    seen: *std.StringHashMapUnmanaged(void),
+    cands: *std.ArrayList(Cand),
+) !void {
+    for (listings) |l| {
+        const text = l.text orelse continue;
+        const entries = parseList(gpa, text) catch continue;
+        defer gpa.free(entries);
+        if (entries.len <= 1) continue;
+        const main = entries[0].path;
+        if (seen.contains(main)) continue;
+        const key = try gpa.dupe(u8, main);
+        seen.put(gpa, key, {}) catch |err| {
+            gpa.free(key);
+            return err;
+        };
+        for (entries[1..]) |e| {
+            if (e.locked or e.prunable or e.bare) continue;
+            const path = try gpa.dupeSentinel(u8, e.path, 0);
+            cands.append(gpa, .{ .path = path, .repo = key }) catch |err| {
+                gpa.free(path);
+                return err;
+            };
+        }
     }
-    var seen: std.StringHashMapUnmanaged(void) = .empty;
-    defer {
-        var it = seen.keyIterator();
-        while (it.next()) |k| gpa.free(k.*);
-        seen.deinit(gpa);
-    }
+}
+
+fn keep(gpa: std.mem.Allocator, probes: []const Probe, cands: []const Cand) !std.ArrayList(Found) {
     var out: std.ArrayList(Found) = .empty;
     errdefer {
         for (out.items) |f| {
@@ -112,28 +172,55 @@ pub fn find(gpa: std.mem.Allocator, home: []const u8) !std.ArrayList(Found) {
         }
         out.deinit(gpa);
     }
-    for (dirs.items) |dir| {
-        const listed = run.capture(gpa, &.{ git, "-C", dir, "worktree", "list", "--porcelain" }) catch continue;
-        defer listed.deinit(gpa);
-        if (listed.code != 0) continue;
-        const entries = parseList(gpa, listed.out) catch continue;
-        defer gpa.free(entries);
-        if (entries.len <= 1) continue;
-        const main = entries[0].path;
-        if (seen.contains(main)) continue;
-        try seen.put(gpa, try gpa.dupe(u8, main), {});
-        for (entries[1..]) |e| {
-            if (e.locked or e.prunable or e.bare) continue;
-            const path = try gpa.dupeSentinel(u8, e.path, 0);
-            if (access(path, F_OK) != 0 or !isClean(gpa, path)) {
-                gpa.free(path);
-                continue;
-            }
-            const repo = try gpa.dupeSentinel(u8, main, 0);
-            try out.append(gpa, .{ .path = path, .repo = repo });
-        }
+    for (probes, cands) |p, c| {
+        if (!p.ok) continue;
+        const path = try gpa.dupeSentinel(u8, c.path, 0);
+        const repo = gpa.dupeSentinel(u8, c.repo, 0) catch |err| {
+            gpa.free(path);
+            return err;
+        };
+        out.append(gpa, .{ .path = path, .repo = repo }) catch |err| {
+            gpa.free(path);
+            gpa.free(repo);
+            return err;
+        };
     }
     return out;
+}
+
+pub fn find(gpa: std.mem.Allocator, home: []const u8) !std.ArrayList(Found) {
+    var dirs = try candidates(gpa, home);
+    defer {
+        for (dirs.items) |p| gpa.free(p);
+        dirs.deinit(gpa);
+    }
+
+    var listings: std.ArrayList(Listing) = .empty;
+    defer {
+        for (listings.items) |l| if (l.text) |x| std.heap.page_allocator.free(x);
+        listings.deinit(gpa);
+    }
+    for (dirs.items) |dir| try listings.append(gpa, .{ .dir = dir });
+    fanOut(Listing, listings.items, listOne);
+
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer {
+        var it = seen.keyIterator();
+        while (it.next()) |k| gpa.free(k.*);
+        seen.deinit(gpa);
+    }
+    var cands: std.ArrayList(Cand) = .empty;
+    defer {
+        for (cands.items) |c| gpa.free(c.path);
+        cands.deinit(gpa);
+    }
+    try gather(gpa, listings.items, &seen, &cands);
+
+    const probes = try gpa.alloc(Probe, cands.items.len);
+    defer gpa.free(probes);
+    for (probes, cands.items) |*p, c| p.* = .{ .path = c.path };
+    fanOut(Probe, probes, probeOne);
+    return keep(gpa, probes, cands.items);
 }
 
 pub fn remove(gpa: std.mem.Allocator, repo: []const u8, path: []const u8) bool {
