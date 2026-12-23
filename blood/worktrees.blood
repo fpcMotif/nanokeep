@@ -1,0 +1,217 @@
+namespace nanokeep
+
+const GIT: str = "/usr/bin/git"
+const GIT_LIMIT_NS: u64 = 30000000000
+const REPO_DEPTH: u64 = 2
+const SPOTS_PER_JOB: u64 = 16
+const LONGEST_POINTER: u64 = 4096
+
+priv struct Spot {
+    path: str,
+    depth: u64,
+}
+
+priv struct Repo {
+    dir: str,
+    id: Ident,
+}
+
+priv struct Look {
+    repos: Vec<Repo>,
+    spots: Vec<Spot>,
+}
+
+priv struct Linked {
+    path: str,
+    head: str,
+    branch: bool,
+    blocked: bool,
+}
+
+priv struct Asked {
+    path: str,
+    main: str,
+    answers: u64,
+}
+
+priv fn repo_roots() -> Vec<str> {
+    ["devv", "Developer", "Projects", "projects", "code", "Code", "src", "work", "repos", "git", "GitHub", "github", "Documents/GitHub", ".codex/worktrees", ".claude/worktrees"]
+}
+
+priv fn passed_over(name: str) -> bool {
+    let names: Vec<str> = ["node_modules", "target", "zig-out", "build", "dist", "vendor", "DerivedData", "Library", "Pods"]
+    name.starts_with(".") || name.ends_with("-cache") || names.contains(name)
+}
+
+priv fn git_folder(dir: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let dot = join(dir, ".git")
+    let .Some(st) = follow(dot) else { return .None }
+    if is_folder(st) { return .Some(dot) }
+    let text = try {
+        std.sys.Fs.read_regular_bounded(dot, LONGEST_POINTER)?.to_str()?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let line = text.trim()
+    if !line.starts_with("gitdir:") { return .None }
+    let named = line["gitdir:".len()..line.len()].trim()
+    let folder = if named.starts_with("/") { named } else { join(dir, named) }
+    let .Some(up) = above(folder) else { return .None }
+    if !up.ends_with("/worktrees") { return .Some(folder) }
+    above(up)
+}
+
+priv fn linked_repo(dir: str) -> Option<Repo> needs { std.os.Libc, std.sys.Fs } {
+    let .Some(shared) = git_folder(dir) else { return .None }
+    let .Some(trees) = follow(join(shared, "worktrees")) else { return .None }
+    if !is_folder(trees) { return .None }
+    let .Some(st) = follow(shared) else { return .None }
+    .Some(Repo { dir: dir.clone(), id: ident(st) })
+}
+
+priv fn look(spots: [Spot], from: u64) -> Look needs { std.os.Libc, std.sys.Fs } {
+    let out = Look { repos: [], spots: [] }
+    let end = if from + SPOTS_PER_JOB < spots.len { from + SPOTS_PER_JOB } else { spots.len }
+    for i in from..end {
+        if linked_repo(spots[i].path) is .Some(repo) { out.repos.push(repo) }
+        if spots[i].depth == 0 { continue }
+        let entries = try {
+            let dir = std.os.DirFd.open_dir(spots[i].path)?
+            defer std.os.DirFd.close_quiet(move dir)
+            dir.list_dir()?
+        } catch { std.os.Errno { .. } => continue }
+        for e in entries {
+            if !(e.kind is .Dir) || passed_over(e.name) { continue }
+            out.spots.push(Spot { path: join(spots[i].path, e.name), depth: spots[i].depth - 1 })
+        }
+    }
+    out
+}
+
+priv fn repos_with_worktrees(home: str) -> Vec<Repo> needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } {
+    let level: Vec<Spot> = []
+    let roots: Set<Ident> = Set.new()
+    for name in repo_roots() {
+        let path = join(home, name)
+        let .Some(st) = follow(path) else { continue }
+        if is_folder(st) && roots.insert(ident(st)) { level.push(Spot { path, depth: REPO_DEPTH }) }
+    }
+    let seen: Set<Ident> = Set.new()
+    let out: Vec<Repo> = []
+    while !level.is_empty() {
+        let starts: Vec<u64> = []
+        let at: u64 = 0
+        while at < level.len() {
+            starts.push(at)
+            at += SPOTS_PER_JOB
+        }
+        let found = std.tasks.par_map_dynamic(starts.view_of(), 1, |from: u64| -> Look { look(level.view_of(), from) })
+        let next: Vec<Spot> = []
+        for part in move found {
+            for repo in move part.repos {
+                if seen.insert(repo.id) { out.push(repo) }
+            }
+            for spot in move part.spots { next.push(spot) }
+        }
+        level = next
+    }
+    out
+}
+
+priv fn git(dir: str, words: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(GIT)
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dir)
+    for w in words { std.sys.arg(mut cmd, w) }
+    cmd.env = .Some(["LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"])
+    cmd.timeout_ns = GIT_LIMIT_NS
+    cmd
+}
+
+priv fn succeeded(out: std.sys.Output) -> bool {
+    if out.timed_out { return false }
+    match out.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+priv fn linked_in(text: str) -> Vec<Linked> {
+    let out: Vec<Linked> = []
+    for field in text.split("\0") {
+        if field.starts_with("worktree ") {
+            out.push(Linked { path: field["worktree ".len()..field.len()].clone(), head: "", branch: false, blocked: false })
+            continue
+        }
+        if out.is_empty() { continue }
+        let last = out.len() - 1
+        if field.starts_with("HEAD ") { out[last].head = field["HEAD ".len()..field.len()].clone() }
+        if field.starts_with("branch refs/heads/") { out[last].branch = true }
+        if field == "bare" || field.starts_with("locked") || field.starts_with("prunable") { out[last].blocked = true }
+    }
+    out
+}
+
+priv fn has_commit(head: str) -> bool {
+    for c in head.chars() {
+        if c != '0' { return true }
+    }
+    false
+}
+
+priv fn ask(cmds: Vec<std.sys.Command>, mut g: Gathered) -> Option<Vec<std.sys.Output>> needs { std.os.Libc, std.sys.Process } {
+    try { .Some(std.sys.run_batch(cmds, std.os.cpu_count())?) } catch {
+        std.sys.IoError { kind, path } => {
+            let why = io_error(std.sys.IoError { kind, path })
+            g.skip(GIT, "could not run, so no worktree was checked: $why")
+            .None
+        },
+    }
+}
+
+pub fn spare_worktrees(home: str, mut g: Gathered) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let repos = repos_with_worktrees(home)
+    if repos.is_empty() { return }
+    let lists: Vec<std.sys.Command> = []
+    for r in repos { lists.push(git(r.dir, ["worktree", "list", "--porcelain", "-z"])) }
+    let .Some(listed) = ask(lists, mut g) else { return }
+    let asked: Vec<Asked> = []
+    let cmds: Vec<std.sys.Command> = []
+    for i in 0..listed.len() {
+        if !succeeded(listed[i]) {
+            g.skip(repos[i].dir, "git could not list its worktrees")
+            continue
+        }
+        let trees = linked_in(listed[i].stdout)
+        for k in 1..trees.len() {
+            if trees[k].blocked || !has_commit(trees[k].head) { continue }
+            let there = try { is_folder(lstat(trees[k].path)?) } catch { std.os.Errno { .. } => false }
+            if !there { continue }
+            cmds.push(git(trees[k].path, ["status", "--porcelain", "--untracked-files=normal"]))
+            let answers: u64 = 1
+            if !trees[k].branch {
+                cmds.push(git(trees[k].path, ["for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/tags", "refs/remotes"]))
+                answers = 2
+            }
+            asked.push(Asked { path: trees[k].path.clone(), main: trees[0].path.clone(), answers })
+        }
+    }
+    if cmds.is_empty() { return }
+    let .Some(checked) = ask(cmds, mut g) else { return }
+    let at: u64 = 0
+    for a in asked {
+        let first = at
+        at += a.answers
+        let answered = succeeded(checked[first]) && (a.answers == 1 || succeeded(checked[first + 1]))
+        if !answered {
+            g.skip(a.path, "git could not check it")
+            continue
+        }
+        let unchanged = checked[first].stdout.trim().is_empty()
+        let held = a.answers == 1 || !checked[first + 1].stdout.trim().is_empty()
+        if unchanged && held {
+            g.found.push(Candidate { root: Root { path: a.path.clone(), dev: .None }, repo: .Some(a.main.clone()) })
+        }
+    }
+}

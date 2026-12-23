@@ -1,0 +1,124 @@
+namespace nanokeep
+
+const SESSION_DEPTH: u64 = 4
+
+pub struct Candidate {
+    pub root: Root,
+    pub repo: Option<str>,
+}
+
+pub struct Skipped {
+    pub path: str,
+    pub why: str,
+}
+
+pub struct Gathered {
+    pub found: Vec<Candidate>,
+    pub skipped: Vec<Skipped>,
+    pub denied: bool,
+}
+
+pub fn Gathered.new() -> Gathered {
+    Gathered { found: [], skipped: [], denied: false }
+}
+
+pub fn Gathered.skip(mut g: Gathered, path: str, why: str) {
+    g.skipped.push(Skipped { path: path.clone(), why: why.clone() })
+}
+
+priv fn Gathered.unread(mut g: Gathered, path: str, code: i32) {
+    if code == std.os.ENOENT { return }
+    if code == std.os.EACCES || code == std.os.EPERM {
+        g.denied = true
+        return
+    }
+    let why = os_error(code)
+    g.skip(path, "could not be read: $why")
+}
+
+priv struct Opened {
+    dev: u64,
+    entries: Vec<std.sys.DirEntry>,
+}
+
+priv fn open_source(path: str, mut g: Gathered) -> Option<Opened> needs { std.os.Libc } {
+    try {
+        let st = lstat(path)?
+        if is_link(st) {
+            g.skip(path, "is a symbolic link")
+            return .None
+        }
+        if !is_folder(st) {
+            g.skip(path, "is not a folder")
+            return .None
+        }
+        let dir = std.os.DirFd.open_dir_nofollow(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        .Some(Opened { dev: std.sys.stat_dev(st), entries: dir.list_dir()? })
+    } catch {
+        std.os.Errno { code } => {
+            g.unread(path, code)
+            .None
+        },
+    }
+}
+
+priv fn children_of(path: str, keep: Keep, guarded: bool, mut g: Gathered) needs { std.os.Libc } {
+    let .Some(source) = open_source(path, mut g) else { return }
+    for e in source.entries {
+        if e.name == "." || e.name == ".." || !keep.accepts(e.name) { continue }
+        let dev: Option<u64> = if guarded { .Some(source.dev) } else { .None }
+        g.found.push(Candidate { root: Root { path: join(path, e.name), dev }, repo: .None })
+    }
+}
+
+priv fn sessions_in(path: str, depth: u64, mut g: Gathered) needs { std.os.Libc } {
+    let .Some(source) = open_source(path, mut g) else { return }
+    for e in source.entries {
+        if e.name == "." || e.name == ".." { continue }
+        let inner = join(path, e.name)
+        if e.kind is .Dir && depth < SESSION_DEPTH {
+            sessions_in(inner, depth + 1, mut g)
+        } else if e.kind is .File && e.name.ends_with(".jsonl") {
+            g.found.push(Candidate { root: Root { path: inner, dev: .Some(source.dev) }, repo: .None })
+        }
+    }
+}
+
+priv fn temporary_folder(tmpdir: str, home: str, mut g: Gathered) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    if tmpdir.is_empty() { return .None }
+    if !tmpdir.starts_with("/") {
+        g.skip(tmpdir, "is not an absolute path")
+        return .None
+    }
+    let resolved = try { std.sys.Fs.resolve(tmpdir)? } catch { std.sys.IoError { .. } => return .None }
+    let house = try { std.sys.Fs.resolve(home)? } catch { std.sys.IoError { .. } => return .None }
+    let .Some(tmp_line) = lineage(resolved) else { return .None }
+    let .Some(home_line) = lineage(house) else { return .None }
+    if tmp_line.contains(home_line[0]) {
+        g.skip(tmpdir, "is the home folder or lies inside it")
+        return .None
+    }
+    if home_line.contains(tmp_line[0]) {
+        g.skip(tmpdir, "holds the home folder")
+        return .None
+    }
+    let plain = tidy(tmpdir)
+    let linked = try { is_link(lstat(plain)?) } catch { std.os.Errno { .. } => true }
+    if linked { .Some(resolved) } else { .Some(plain) }
+}
+
+pub fn gather(c: Category, home: str, tmpdir: str) -> Gathered needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let g = Gathered.new()
+    for p in c.places {
+        match p.source {
+            .Children => children_of(join(home, p.dir), p.keep, c.guarded, mut g),
+            .Sessions => sessions_in(join(home, p.dir), 0, mut g),
+            .Worktrees => spare_worktrees(home, mut g),
+            .Temporary => {
+                if temporary_folder(tmpdir, home, mut g) is .Some(path) { children_of(path, p.keep, c.guarded, mut g) }
+            },
+        }
+    }
+    g
+}

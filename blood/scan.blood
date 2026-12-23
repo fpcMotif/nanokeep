@@ -1,0 +1,74 @@
+namespace nanokeep
+
+pub struct Item {
+    pub path: str,
+    pub repo: Option<str>,
+    pub size: Size,
+}
+
+pub struct Section {
+    pub category: Category,
+    pub items: Vec<Item>,
+    pub skipped: Vec<Skipped>,
+    pub denied: bool,
+}
+
+pub fn Section.bytes(s: Section) -> u64 {
+    let n: u64 = 0
+    for item in s.items { n += item.size.bytes }
+    n
+}
+
+pub fn Section.files(s: Section) -> u64 {
+    let n: u64 = 0
+    for item in s.items { n += item.size.files }
+    n
+}
+
+priv fn refusal(size: Size, guarded: bool, min_age: Option<i64>) -> Option<str> {
+    if size.shape == .Unread { return .Some("could not be read") }
+    if guarded && size.shape == .Link { return .Some("is a symbolic link") }
+    if size.shape == .Mounted { return .Some("is a mounted volume") }
+    if min_age.is_some() && !size.whole { return .Some("its age could not be read") }
+    .None
+}
+
+priv fn largest_first(a: Item, b: Item) -> Ordering {
+    if a.size.bytes != b.size.bytes { return b.size.bytes.cmp(a.size.bytes) }
+    a.path.cmp(b.path)
+}
+
+pub fn scan(move picked: Vec<Category>, home: str, tmpdir: str, now: i64) -> Vec<Section> needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let gathered: Vec<Gathered> = []
+    let roots: Vec<Root> = []
+    for c in picked {
+        let g = gather(c, home, tmpdir)
+        for f in g.found { roots.push(Root { path: f.root.path.clone(), dev: f.root.dev }) }
+        gathered.push(g)
+    }
+    let sizes = measure(roots)
+    let out: Vec<Section> = []
+    let next: u64 = 0
+    let which: u64 = 0
+    for c in move picked {
+        let section = Section { category: c, items: [], skipped: [], denied: gathered[which].denied }
+        for s in gathered[which].skipped { section.skipped.push(Skipped { path: s.path.clone(), why: s.why.clone() }) }
+        for f in gathered[which].found {
+            let size = sizes[next]
+            next += 1
+            if size.shape == .Gone { continue }
+            if refusal(size, section.category.guarded, section.category.min_age) is .Some(why) {
+                section.skipped.push(Skipped { path: f.root.path.clone(), why })
+                continue
+            }
+            if section.category.min_age is .Some(age) {
+                if now - size.newest < age { continue }
+            }
+            section.items.push(Item { path: f.root.path.clone(), repo: f.repo.clone(), size })
+        }
+        section.items.sort_by(|a: Item, b: Item| -> Ordering { largest_first(a, b) })
+        which += 1
+        out.push(section)
+    }
+    out
+}

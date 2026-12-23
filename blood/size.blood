@@ -1,0 +1,240 @@
+namespace nanokeep
+
+const FOLDERS_PER_JOB: u64 = 32
+const CHUNK_BYTES: u64 = 131072
+
+@derive(Copy, Eq)
+pub enum Shape { Gone, Unread, Link, Mounted, File, Folder }
+
+@derive(Copy)
+pub struct Size {
+    pub shape: Shape,
+    pub bytes: u64,
+    pub files: u64,
+    pub newest: i64,
+    pub whole: bool,
+}
+
+pub struct Root {
+    pub path: str,
+    pub dev: Option<u64>,
+}
+
+priv struct Folder {
+    owner: u64,
+    path: std.bytes.Bytes,
+}
+
+@derive(Copy)
+priv struct Tally {
+    owner: u64,
+    bytes: u64,
+    files: u64,
+    newest: i64,
+    whole: bool,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Shared {
+    owner: u64,
+    id: Ident,
+}
+
+priv struct Scanned {
+    tallies: Vec<Tally>,
+    shared: Vec<(Shared, u64)>,
+    folders: Vec<Folder>,
+}
+
+@derive(Copy)
+priv struct Entry {
+    is_folder: bool,
+    mounted: bool,
+    bytes: u64,
+    newest: i64,
+    links: u64,
+    id: Ident,
+}
+
+priv fn blocks(st: std.sys.CStat) -> u64 {
+    let n = std.sys.stat_blocks(st)
+    if n > 0 { n.to_u64() * 512 } else { 0 }
+}
+
+priv fn entry_of(st: std.sys.CStat, home: u64) -> Entry {
+    Entry {
+        is_folder: is_folder(st),
+        mounted: std.sys.stat_dev(st) != home,
+        bytes: blocks(st),
+        newest: std.sys.stat_mtime(st).sec,
+        links: std.sys.stat_nlink(st),
+        id: ident(st),
+    }
+}
+
+priv fn add(e: Entry, leaf: [u8], base: [u8], mut t: Tally, mut out: Scanned) {
+    if e.newest > t.newest { t.newest = e.newest }
+    if e.is_folder {
+        t.bytes += e.bytes
+        if e.mounted {
+            t.whole = false
+            return
+        }
+        let path = std.bytes.Bytes.with_capacity(base.len + leaf.len + 1)
+        path.push_bytes(base)
+        path.push_byte('/')
+        path.push_bytes(leaf)
+        out.folders.push(Folder { owner: t.owner, path })
+        return
+    }
+    if e.links > 1 {
+        out.shared.push((Shared { owner: t.owner, id: e.id }, e.bytes))
+        return
+    }
+    t.files += 1
+    t.bytes += e.bytes
+}
+
+priv fn list_slowly(dir: std.os.DirFd, base: [u8], mut t: Tally, mut out: Scanned) needs { std.os.Libc } fails { std.os.Errno } {
+    let home = std.sys.stat_dev(dir.fstatat(".", std.os.AT_SYMLINK_NOFOLLOW)?)
+    for found in dir.list_dir()? {
+        let leaf = std.bytes.of_str(found.name)
+        let _ = try {
+            add(entry_of(dir.fstatat(found.name, std.os.AT_SYMLINK_NOFOLLOW)?, home), leaf, base, mut t, mut out)
+            true
+        } catch {
+            std.os.Errno { code } => {
+                if code != std.os.ENOENT { t.whole = false }
+                false
+            },
+        }
+    }
+}
+
+priv fn list_folder(dir: std.os.DirFd, base: [u8], mut t: Tally, mut buf: std.bytes.Bytes, mut out: Scanned) needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno } {
+    let count: i32 = match walk.bulk_try_first_chunk(dir, .Metadata, mut buf, CHUNK_BYTES)? {
+        .Unsupported => return list_slowly(dir, base, mut t, mut out)?,
+        .Count(n) => n,
+    }
+    let st = std.sys.zero_stat()
+    while count > 0 {
+        let at: u64 = 0
+        for _i in 0..count.to_u64() {
+            let raw: [u8] = buf.view_of()
+            match walk.bulk_decode_rec(raw, at, 0) {
+                .Truncated => {
+                    t.whole = false
+                    break
+                },
+                .DotSkip { rec_end } => at = rec_end,
+                .Malformed { rec_end } => {
+                    at = rec_end
+                    t.whole = false
+                },
+                .Entry { rec_end, noff, raw_len, entry_err, ret_cmn, objtype, ret_file, dev, ino, nlink, mtime_sec, mnt_status, dsize, .. } => {
+                    at = rec_end
+                    let leaf = raw[noff..noff + raw_len]
+                    let is_dir = objtype == 2
+                    let dated = (ret_cmn & walk.DARWIN_ATTR_CMN_MODTIME) != 0
+                    let sized = is_dir || (ret_file & walk.DARWIN_FILE_ATTRS_REQUIRED) == walk.DARWIN_FILE_ATTRS_REQUIRED
+                    if entry_err == 0 && objtype != 0 && dated && sized {
+                        add(Entry { is_folder: is_dir, mounted: mnt_status != 0, bytes: dsize, newest: mtime_sec, links: nlink.to_u64(), id: Ident { dev, ino } }, leaf, base, mut t, mut out)
+                        continue
+                    }
+                    let known = try {
+                        dir.fstatat_in(buf, noff, raw_len, mut st, std.os.AT_SYMLINK_NOFOLLOW)?
+                        true
+                    } catch { std.os.Errno { .. } => false }
+                    if known {
+                        let e = entry_of(st, 0)
+                        e.mounted = mnt_status != 0
+                        add(e, leaf, base, mut t, mut out)
+                    } else {
+                        t.whole = false
+                    }
+                },
+            }
+        }
+        count = walk.bulk_read_dir_chunk(dir, .Metadata, mut buf, CHUNK_BYTES)?
+    }
+}
+
+priv fn scan_folders(folders: [Folder], from: u64) -> Scanned needs { std.os.Libc, walk.DarwinBulkSys } {
+    let out = Scanned { tallies: [], shared: [], folders: [] }
+    let buf = std.bytes.Bytes.new()
+    let end = if from + FOLDERS_PER_JOB < folders.len { from + FOLDERS_PER_JOB } else { folders.len }
+    for i in from..end {
+        let base: [u8] = folders[i].path.view_of()
+        let t = Tally { owner: folders[i].owner, bytes: 0, files: 0, newest: 0, whole: true }
+        let _ = try {
+            let dir = std.os.DirFd.open_path_bytes(base, false)?
+            defer std.os.DirFd.close_quiet(move dir)
+            list_folder(dir, base, mut t, mut buf, mut out)?
+            true
+        } catch {
+            std.os.Errno { code } => {
+                if code != std.os.ENOENT { t.whole = false }
+                false
+            },
+        }
+        out.tallies.push(t)
+    }
+    out
+}
+
+priv fn first_look(root: Root) -> Size needs { std.os.Libc } {
+    let st = try { lstat(root.path)? } catch {
+        std.os.Errno { code } => {
+            let shape: Shape = if code == std.os.ENOENT { .Gone } else { .Unread }
+            return Size { shape, bytes: 0, files: 0, newest: 0, whole: false }
+        },
+    }
+    let folder = is_folder(st)
+    let shape: Shape = if is_link(st) { .Link } else if folder { .Folder } else { .File }
+    if root.dev is .Some(dev) {
+        if std.sys.stat_dev(st) != dev { shape = .Mounted }
+    }
+    Size { shape, bytes: blocks(st), files: if folder { 0 } else { 1 }, newest: std.sys.stat_mtime(st).sec, whole: true }
+}
+
+pub fn measure(roots: Vec<Root>) -> Vec<Size> needs { std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let sizes: Vec<Size> = []
+    let level: Vec<Folder> = []
+    for i in 0..roots.len() {
+        let size = first_look(roots[i])
+        if size.shape == .Folder {
+            let path = std.bytes.Bytes.new()
+            path.push_str(roots[i].path)
+            level.push(Folder { owner: i, path })
+        }
+        sizes.push(size)
+    }
+    let seen: Set<Shared> = Set.new()
+    while !level.is_empty() {
+        let starts: Vec<u64> = []
+        let at: u64 = 0
+        while at < level.len() {
+            starts.push(at)
+            at += FOLDERS_PER_JOB
+        }
+        let found = std.tasks.par_map_dynamic(starts.view_of(), 1, |from: u64| -> Scanned { scan_folders(level.view_of(), from) })
+        let next: Vec<Folder> = []
+        for part in move found {
+            for t in part.tallies {
+                sizes[t.owner].bytes += t.bytes
+                sizes[t.owner].files += t.files
+                if t.newest > sizes[t.owner].newest { sizes[t.owner].newest = t.newest }
+                if !t.whole { sizes[t.owner].whole = false }
+            }
+            for pair in part.shared {
+                if seen.insert(pair.0) {
+                    sizes[pair.0.owner].bytes += pair.1
+                    sizes[pair.0.owner].files += 1
+                }
+            }
+            for f in move part.folders { next.push(f) }
+        }
+        level = next
+    }
+    sizes
+}
