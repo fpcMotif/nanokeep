@@ -1,0 +1,122 @@
+namespace nanokeep.app
+
+const SAMPLE_SECONDS: i64 = 2
+const POLL_MILLIS: i64 = 100
+
+pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "nanokeep", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: WIDTH, h: HEIGHT },
+            min: .Some(ui.app.Size { w: 860.0, h: 520.0 }),
+        },
+        capacity: 2048,
+    })
+    sh.every("sample", std.time.seconds(SAMPLE_SECONDS), Msg.Tick)
+    if s.scanning { sh.every("scan", std.time.millis(POLL_MILLIS), Msg.Poll) }
+}
+
+priv fn draw_main(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
+
+priv fn bench_sort(count: u64) -> u8 needs { ui.WindowHost, Kernel, std.sys.Clock, std.sys.Stdio } {
+    let sampler = Sampler.new()
+    let s = State { me: Kernel.uid(), due: false, ask: false }
+    s.rows = sampler.read()
+    s.refresh()
+    let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    if !r.next(mut s, shell, draw_main, update) || !r.is_open(ui.app.MAIN) { return 2 }
+    let cols = columns()
+    for i in 0..count {
+        let start = std.sys.Clock.now()
+        if !r.send(mut s, ui.app.MAIN, Msg.Sort { by: cols[i % cols.len()] }, update) { return 2 }
+        if !r.next(mut s, shell, draw_main, update) { return 2 }
+        let ms = (std.sys.Clock.now() - start).to_f64() / 1.0e6
+        std.sys.Stdio.write_out("sort_ms=${std.text.fmt_f64_fixed(ms, 3)}\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}
+
+/// Shows the window until it closes. `asks` starts a scan and `found` brings its results.
+/// `posed` is for pictures: the scan is already in `found`, and the page stays put while
+/// Blood's own picture script presses Tab and Space.
+priv fn window(page: Page, posed: bool, asks: std.sync.Channel<bool>, found: std.sync.Channel<nanokeep.Found>) -> u8 needs { ui.WindowHost, Kernel, std.sys.Clock } {
+    let sampler = Sampler.new()
+    let s = State { me: Kernel.uid(), page, ask: !posed }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(mut s, shell, draw_main, update) {
+        if r.has_open_error(ui.app.MAIN) { return 2 }
+        let changed = false
+        if posed && s.page != page {
+            s.page = page
+            changed = true
+        }
+        if s.page == .Cleanup && s.ask && !s.scanning {
+            s.ask = false
+            s.scanning = true
+            nanokeep.restart(mut s.lines)
+            let _ = asks.try_send(true)
+            changed = true
+        }
+        while found.try_recv() is .Ok(one) { if s.take(move one) { changed = true } }
+        if s.due {
+            s.due = false
+            s.rows = sampler.read()
+            s.refresh()
+            changed = true
+        }
+        if changed { r.invalidate(ui.app.MAIN) }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Kernel, ui.WindowHost, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "--bench-sort" {
+            let count = std.num.parse_u64(args[1]) catch {
+                std.Malformed { .. } => return usage()
+                std.Overflow { .. } => return usage()
+            }
+            return bench_sort(count)
+        }
+        if args.len() == 1 && args[0] == "--print-cleanup" { return print_cleanup() }
+        let page: Page = if args.len() >= 1 && args[0] == "--cleanup" { .Cleanup } else { .Processes }
+        let known = args.is_empty() || args[0] == "--cleanup" || args[0] == "--headless-render"
+        if !known { return usage() }
+        let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+        defer (move asks).release()
+        let found: std.sync.Channel<nanokeep.Found> = std.sync.Channel.unbounded()
+        defer (move found).release()
+        let from = nanokeep.start()
+        let posed = args.contains("--headless-render")
+        if posed && page == .Cleanup { nanokeep.feed(from, found) }
+        let code: u8 = 0
+        scope {
+            let worker = fork { nanokeep.feed_on_request(from, asks, found) }
+            code = window(page, posed, asks, found)
+            asks.close()
+            found.close()
+            worker.join_ok()
+        }
+        code
+    }
+}
+
+/// Scans once and prints the rows that the Cleanup page would show.
+priv fn print_cleanup() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let found: std.sync.Channel<nanokeep.Found> = std.sync.Channel.unbounded()
+    defer (move found).release()
+    nanokeep.feed(nanokeep.start(), found)
+    let s = State {}
+    while found.try_recv() is .Ok(one) { let _ = s.take(move one) }
+    if !s.problem.is_empty() { std.sys.Stdio.eprintln(s.problem); return 1 }
+    std.sys.Stdio.write_out(nanokeep.lines_text(s.lines)) catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: nanokeep [--cleanup | --print-cleanup | --bench-sort COUNT]")
+    2
+}

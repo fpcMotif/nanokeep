@@ -1,0 +1,157 @@
+namespace nanokeep
+
+/// How many of the largest items a line carries to the screen.
+pub const TOP_ITEMS: u64 = 6
+
+@derive(Copy, Eq, Show)
+pub enum LineState { Waiting, Ready, NoAccess }
+
+@derive(Eq, Show)
+pub struct Top {
+    pub path: str,
+    pub bytes: u64,
+    pub whole: bool,
+}
+
+/// One cleanup category as both screens show it.
+@derive(Eq, Show)
+pub struct Line {
+    pub name: str,
+    pub title: str,
+    pub state: LineState = .Waiting,
+    pub bytes: u64 = 0,
+    pub files: u64 = 0,
+    pub count: u64 = 0,
+    pub blocked: bool = false,
+    pub skipped: u64 = 0,
+    pub picked: bool = false,
+    pub top: Vec<Top> = [],
+}
+
+@derive(Eq, Show)
+pub enum Found {
+    Line { at: u64, line: Line }
+    Done
+    Failed { why: str }
+}
+
+/// The categories before anything has been read.
+pub fn waiting_lines() -> Vec<Line> {
+    let out: Vec<Line> = []
+    for c in catalog() { out.push(Line { name: c.name.clone(), title: c.title.clone(), picked: c.preselected }) }
+    out
+}
+
+pub fn line_of(s: Section, home: str) -> Line {
+    let top: Vec<Top> = []
+    for i in s.items {
+        if top.len() == TOP_ITEMS { break }
+        top.push(Top { path: under_home(i.path, home), bytes: i.size.bytes, whole: i.size.whole })
+    }
+    Line {
+        name: s.category.name.clone(), title: s.category.title.clone(),
+        state: if s.denied && s.items.is_empty() { .NoAccess } else { .Ready },
+        bytes: s.bytes(), files: s.files(), count: s.items.len(), blocked: s.denied, skipped: s.skipped.len(),
+        picked: s.category.preselected, top,
+    }
+}
+
+pub fn under_home(path: str, home: str) -> str {
+    let inside = "$home/"
+    if !home.is_empty() && path.starts_with(inside) { printable("~/${path[inside.len()..path.len()]}") } else { printable(path) }
+}
+
+/// Puts a scanned line in place and keeps what the user picked.
+pub fn accept(mut lines: Vec<Line>, at: u64, move line: Line) {
+    if at >= lines.len() { return }
+    let picked = lines[at].picked
+    lines[at] = move line
+    lines[at].picked = picked
+}
+
+/// Marks every line as unread for the next scan and keeps what the user picked.
+pub fn restart(mut lines: Vec<Line>) {
+    let fresh = waiting_lines()
+    for i in 0..fresh.len() { accept(mut lines, i, fresh[i].clone()) }
+}
+
+pub fn Line.size_text(l: Line) -> str {
+    match l.state {
+        .Waiting => "Scanning…"
+        .NoAccess => "No access"
+        .Ready => human(l.bytes)
+    }
+}
+
+pub fn Line.files_text(l: Line) -> str {
+    match l.state {
+        .Waiting => ""
+        .NoAccess => "needs Full Disk Access"
+        .Ready => if l.blocked { "${counted(l.files, "file", "files")}, part has no access" } else { counted(l.files, "file", "files") }
+    }
+}
+
+/// Bytes and files in the picked lines that have been read.
+pub fn picked_total(lines: [Line]) -> (u64, u64) {
+    let bytes: u64 = 0
+    let files: u64 = 0
+    for l in lines {
+        if !l.picked || l.state != .Ready { continue }
+        bytes += l.bytes
+        files += l.files
+    }
+    (bytes, files)
+}
+
+pub fn total_text(lines: [Line]) -> str {
+    let (bytes, files) = picked_total(lines)
+    "Selected: ${human(bytes)} in ${counted(files, "file", "files")}"
+}
+
+/// The lines as text, one per row, so the two screens can be compared.
+pub fn lines_text(lines: [Line]) -> str {
+    let out = ""
+    for l in lines { out.push("${l.name}\t${l.title}\t${l.size_text()}\t${l.files_text()}\t${if l.picked { "Selected" } else { "Select" }}\n") }
+    out.push(total_text(lines))
+    out.push("\n")
+    out
+}
+
+/// The folders a scan starts from. Read once on the main thread, because a worker can't read them.
+pub struct Start {
+    pub home: str,
+    pub tmpdir: str,
+}
+
+pub fn start() -> Start needs { std.sys.Env } {
+    Start { home: std.sys.Env.var("HOME") ?? "", tmpdir: std.sys.Env.var("TMPDIR") ?? "" }
+}
+
+/// Reads the categories one after another and sends each as soon as it is known.
+/// Closing `found` stops it before the next category.
+pub fn feed(from: Start, found: std.sync.Channel<Found>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    if !from.home.starts_with("/") {
+        let _ = found.try_send(.Failed { why: "HOME is not set to an absolute path" })
+        return
+    }
+    let home = tidy(from.home)
+    let now = std.sys.Clock.wall().ns / 1000000000
+    let at: u64 = 0
+    for c in move catalog() {
+        if found.is_closed() { return }
+        let one: Vec<Category> = []
+        one.push(c)
+        for s in scan(move one, home, from.tmpdir, now) { let _ = found.try_send(.Line { at, line: line_of(s, home) }) }
+        at += 1
+    }
+    let _ = found.try_send(.Done)
+}
+
+/// Waits for a scan each time something arrives in `asks`, until it closes.
+pub fn feed_on_request(from: Start, asks: std.sync.Channel<bool>, found: std.sync.Channel<Found>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    loop {
+        let _ = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
+        feed(from, found)
+        continue()
+    }
+}

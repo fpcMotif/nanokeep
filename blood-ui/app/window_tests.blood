@@ -1,0 +1,120 @@
+namespace nanokeep.app
+
+priv fn many(n: u64) -> State {
+    let s = State { me: 501, show: .All, sort: .Pid, down: false }
+    for i in 0..n {
+        s.rows.push(Proc { pid: (i + 1).to_i32(), uid: 501, name: "p$i", user: "me", bundled: false, known: true, cpu: 0.0, memory: i, threads: 1, disk_rate: 0.0, cpu_ns: 0 })
+    }
+    s.refresh()
+    s
+}
+
+priv fn open(s: State, mut sh: ui.FakeShell) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(2048, WIDTH, HEIGHT)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let c = move cmds
+    update(mut s, move msg, mut c)
+    c
+}
+
+test "only the visible process rows are built, at any scroll position" {
+    let s = many(900)
+    let sh = ui.FakeShell {}
+    let rows = ui.key("window").child("page").child("rows")
+    let w = open(s, mut sh)
+    assert w.rect_of(rows) is .Some(r) && r.h == rows_height(HEIGHT)
+    let at = list_at(0.0, 900, rows_height(HEIGHT))
+    assert at.first == 0 && at.end < 30
+    let last = list_at(1.0e9, 900, rows_height(HEIGHT))
+    assert last.end == 900 && last.first > 860
+    assert list_at(50.0, 0, 100.0).end == 0
+}
+
+test "scrolling moves the list and stops at both ends" {
+    let s = many(100)
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, .Scroll { dy: -50.0, view: 240.0 }, mut cmds)
+    assert s.top == 0.0
+    update(mut s, .Scroll { dy: 60.0, view: 240.0 }, mut cmds)
+    assert s.top == 60.0
+    update(mut s, .Scroll { dy: 1.0e9, view: 240.0 }, mut cmds)
+    assert s.top == 2160.0
+    update(mut s, .Query { text: "p1" }, mut cmds)
+    assert s.top == 0.0 && s.shown.len() == 11
+}
+
+test "the wheel over the list scrolls it" {
+    let s = many(900)
+    let sh = ui.FakeShell {}
+    let w = open(s, mut sh)
+    w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: 240.0 }, draw, on)
+    assert s.top == 240.0
+}
+
+test "clicking a column sorts by it and clicking again turns it around" {
+    let s = many(30)
+    let sh = ui.FakeShell {}
+    let w = open(s, mut sh)
+    let memory = ui.key("window").child("page").child("columns").child("Memory")
+    w.input_with(mut s, .Activate { id: memory }, draw, on)
+    assert s.sort == .Memory && s.down && s.rows[s.shown[0]].memory == 29
+    w.input_with(mut s, .Activate { id: memory }, draw, on)
+    assert !s.down && s.rows[s.shown[0]].memory == 0
+}
+
+test "every category can be selected and the total follows" {
+    let s = State { page: .Cleanup, me: 501 }
+    for i in 0..s.lines.len() {
+        let line = s.lines[i].clone()
+        line.state = .Ready
+        line.bytes = 1000
+        line.files = 1
+        assert s.take(.Line { at: i, line: move line })
+        s.lines[i].picked = false
+    }
+    let sh = ui.FakeShell {}
+    let w = open(s, mut sh)
+    assert nanokeep.picked_total(s.lines) == (0, 0)
+    for i in 0..s.lines.len() {
+        let button = ui.key("window").child("page").child("lines").child(s.lines[i].name).child("row").child("choose")
+        w.input_with(mut s, .Activate { id: button }, draw, on)
+        assert s.lines[i].picked
+        assert nanokeep.picked_total(s.lines) == ((i + 1) * 1000, i + 1)
+        assert s.open is .None
+    }
+}
+
+test "opening a category shows its largest items" {
+    let s = State { page: .Cleanup }
+    s.lines[0].state = .Ready
+    s.lines[0].top = [nanokeep.Top { path: "~/Library/Caches/a", bytes: 10, whole: true }]
+    s.lines[0].count = 3
+    let sh = ui.FakeShell {}
+    let w = open(s, mut sh)
+    let caches = ui.key("window").child("page").child("lines").child("caches")
+    assert w.rect_of(caches.child("items")) is .None
+    w.input_with(mut s, .Activate { id: caches.child("row") }, draw, on)
+    assert s.open == .Some(0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(caches.child("items").child("more")) is .Some(_)
+}
+
+test "the sidebar changes pages and a scan is not asked for twice" {
+    let s = State {}
+    let sh = ui.FakeShell {}
+    let w = open(s, mut sh)
+    w.input_with(mut s, .Activate { id: ui.key("window").child("sidebar").child("cleanup") }, draw, on)
+    assert s.page == .Cleanup
+    s.ask = false
+    s.scanning = true
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, .Rescan, mut cmds)
+    assert !s.ask
+    let _ = s.take(.Done)
+    update(mut s, .Rescan, mut cmds)
+    assert s.ask
+}

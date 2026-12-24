@@ -1,0 +1,87 @@
+namespace clots_app
+
+fn ready() -> Vec<nanokeep.Line> {
+    let lines = nanokeep.waiting_lines()
+    for i in 0..lines.len() {
+        lines[i].state = .Ready
+        lines[i].bytes = 1000
+        lines[i].files = 1
+        lines[i].picked = false
+    }
+    lines
+}
+
+test "every Select button works and the total follows" {
+    provide { ui.WindowHost } {
+        let lines = ready()
+        let s = Screen.open(0, WIDTH, 900.0)
+        assert s.fill(lines)
+        for i in 0..lines.len() {
+            assert s.press(mut lines, i)
+            assert lines[i].picked
+            assert nanokeep.picked_total(lines) == ((i + 1) * 1000, i + 1)
+            assert s.listed() == nanokeep.lines_text(lines)
+        }
+        assert s.press(mut lines, 0)
+        assert !lines[0].picked && s.listed() == nanokeep.lines_text(lines)
+    }
+}
+
+test "a result that arrives later keeps the pick" {
+    provide { ui.WindowHost } {
+        let lines = nanokeep.waiting_lines()
+        let s = Screen.open(0, WIDTH, 900.0)
+        assert s.fill(lines)
+        assert s.press(mut lines, 1)
+        let done = lines[1].clone()
+        done.state = .Ready
+        done.bytes = 5000
+        done.picked = false
+        nanokeep.accept(mut lines, 1, move done)
+        assert s.show(lines, 1)
+        assert lines[1].picked && s.app.source_row(1).picked && s.app.source_row(1).size == "5.0 KB"
+    }
+}
+
+test "rows are laid out side by side" {
+    provide { ui.WindowHost } {
+        let s = Screen.open(0, WIDTH, 900.0)
+        assert s.fill(ready())
+        let .Some(first) = s.button(0) else { assert false; return }
+        let .Some(second) = s.button(1) else { assert false; return }
+        assert first.x > WIDTH * 0.7 && first.x + first.w <= WIDTH
+        assert first.x == second.x && second.y - first.y == 54.0
+    }
+}
+
+test "the list scrolls in a short window and stops at the ends" {
+    provide { ui.WindowHost } {
+        let lines = ready()
+        let s = Screen.open(0, WIDTH, 240.0)
+        assert s.fill(lines)
+        let .Some(before) = s.button(0) else { assert false; return }
+        let wheel = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: 300 * 16, b: 120 * 16, t_ns: 0 }
+        assert s.event(mut lines, wheel)
+        let offset = s.engine.p.scrolls[0].offset
+        assert offset == 0.0 && s.engine.p.scrolls[0].limit > 200.0
+        wheel.kind = ui.engine.EV_SCROLL
+        wheel.a = 0
+        wheel.b = -100 * 16
+        assert s.event(mut lines, wheel)
+        assert s.engine.p.scrolls[0].offset == 100.0
+        if s.button(0) is .Some(after) { assert after.y == before.y - 100.0 }
+        for _ in 0..20 { assert s.event(mut lines, wheel) }
+        assert s.engine.p.scrolls[0].offset == s.engine.p.scrolls[0].limit
+    }
+}
+
+test "resizing moves the buttons to the new edge" {
+    provide { ui.WindowHost } {
+        let s = Screen.open(0, WIDTH, 900.0)
+        assert s.fill(ready())
+        let .Some(before) = s.button(0) else { assert false; return }
+        assert s.resize(WIDTH + 200.0, 700.0)
+        let .Some(after) = s.button(0) else { assert false; return }
+        assert after.x == before.x + 200.0
+    }
+}

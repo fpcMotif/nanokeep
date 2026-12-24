@@ -1,0 +1,130 @@
+namespace clots_app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let from = nanokeep.start()
+        if args.len() == 1 && args[0] == "--print-cleanup" { return print_cleanup(from) }
+        if args.len() == 2 && args[0] == "--bench-select" { return bench_select(std.num.parse_u64(args[1]) ?? 0) }
+        if !args.is_empty() && args[0] != "--headless-render" {
+            std.sys.Stdio.eprintln("usage: cleanup-clots [--print-cleanup | --bench-select COUNT]")
+            return 2
+        }
+        let found: std.sync.Channel<nanokeep.Found> = std.sync.Channel.unbounded()
+        defer (move found).release()
+        // A picture needs the results before the window opens, because Blood closes it after a few frames.
+        if !args.is_empty() {
+            nanokeep.feed(from, found)
+            return window(found)
+        }
+        let code: u8 = 0
+        scope {
+            let worker = fork { nanokeep.feed(from, found) }
+            code = window(found)
+            found.close()
+            worker.join_ok()
+        }
+        code
+    }
+}
+
+fn window(found: std.sync.Channel<nanokeep.Found>) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(WIDTH, HEIGHT, "nanokeep cleanup (clots)", .Dark, .Standard { min_w_pt: 560.0, min_h_pt: 240.0 })
+    if !sh.is_open() { return 3 }
+    defer { sh.close() }
+    let lines = nanokeep.waiting_lines()
+    let s = Screen.open(sh.host_handle(), WIDTH, HEIGHT)
+    if !s.fill(lines) { return 4 }
+    let events: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
+    let scanning = true
+    while true {
+        let n = sh.poll(if scanning { 50 } else { 1000 }, mut events)
+        for i in 0..n {
+            let ev = events[i]
+            if ev.kind == ui.engine.EV_QUIT { return 0 }
+            if ev.kind == ui.engine.EV_RESIZE {
+                if !s.resize(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) { return 5 }
+                continue
+            }
+            if !s.event(mut lines, ev) { return 6 }
+        }
+        while found.try_recv() is .Ok(one) {
+            match move one {
+                .Line { at, line } => {
+                    nanokeep.accept(mut lines, at, move line)
+                    if !s.show(lines, at) { return 7 }
+                }
+                .Done => { scanning = false }
+                .Failed { .. } => { scanning = false }
+            }
+        }
+    }
+    0
+}
+
+/// Scans once and prints the rows that the clots list holds, read back from the list itself.
+fn print_cleanup(from: nanokeep.Start) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, walk.DarwinBulkSys, std.tasks.Tasks, ui.WindowHost } {
+    let found: std.sync.Channel<nanokeep.Found> = std.sync.Channel.unbounded()
+    defer (move found).release()
+    nanokeep.feed(from, found)
+    let lines = nanokeep.waiting_lines()
+    let s = Screen.open(0, WIDTH, HEIGHT)
+    if !s.fill(lines) { return 4 }
+    while found.try_recv() is .Ok(one) {
+        if move one is .Line { at, line } {
+            nanokeep.accept(mut lines, at, move line)
+            if !s.show(lines, at) { return 7 }
+        }
+    }
+    std.sys.Stdio.write_out(s.listed()) catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+/// The rows of the clots list in the same form as `nanokeep.lines_text`.
+fn Screen.listed(s: Screen) -> str {
+    let out = ""
+    for i in 0..s.app.source_length() {
+        let r = s.app.source_row(i)
+        if r.sum { out.push("${r.files}\n") }
+        else { out.push("${r.name}\t${r.title}\t${r.size}\t${r.files}\t${if r.picked { "Selected" } else { "Select" }}\n") }
+    }
+    out
+}
+
+/// Presses Select over and over without a window and prints how long each press takes.
+fn bench_select(count: u64) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    let lines = nanokeep.waiting_lines()
+    let s = Screen.open(0, WIDTH, HEIGHT)
+    if !s.fill(lines) { return 4 }
+    for i in 0..count {
+        let start = std.sys.Clock.now()
+        if !s.press(mut lines, i % lines.len()) { return 5 }
+        let ms = (std.sys.Clock.now() - start).to_f64() / 1.0e6
+        std.sys.Stdio.write_out("select_ms=${std.text.fmt_f64_fixed(ms, 3)}\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}
+
+/// Where the Select button of a row is on screen, if it is.
+fn Screen.button(s: Screen, at: u64) -> Option<ui.Rect> {
+    let seen: u64 = 0
+    for n in s.engine.r.nodes {
+        if n.id.slot == 0 || !(n.action is .Press) { continue }
+        if seen == at {
+            if s.engine.p.resolve_pose(s.engine.r, s.engine.layout, n.id) is .Some(pose) { return .Some(pose.presented) }
+            return .None
+        }
+        seen += 1
+    }
+    .None
+}
+
+fn Screen.press(mut s: Screen, mut lines: Vec<nanokeep.Line>, at: u64) -> bool needs { ui.WindowHost } {
+    let .Some(box) = s.button(at) else { return false }
+    let x = ((box.x + box.w * 0.5) * 16.0).to_i32()
+    let y = ((box.y + box.h * 0.5) * 16.0).to_i32()
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        if !s.event(mut lines, ui.engine.HostEvent { kind, mods: 0, a: x, b: y, t_ns: 0 }) { return false }
+    }
+    true
+}

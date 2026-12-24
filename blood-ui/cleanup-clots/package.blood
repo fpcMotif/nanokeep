@@ -1,0 +1,15 @@
+/// nanokeep's Cleanup list in clots. `generated.blood` comes from `cleanup.rx`; see generate.sh.
+Package {
+    name: "clots_app"
+    version: "0.1.0"
+    entry: "clots_app.main"
+    deps: [
+        Dep { name: "nanokeep", allow_ffi: true, caps: [.Env, .Fs] },
+        Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true },
+        Dep { name: "clots", allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "ui.authority", source: .Blood },
+    ]
+    ffi: Ffi {}
+}

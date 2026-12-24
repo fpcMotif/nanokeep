@@ -1,0 +1,110 @@
+namespace nanokeep.app
+
+@derive(Copy, Eq) pub enum Page { Processes, Cleanup }
+
+pub enum Msg {
+    Tick
+    Poll
+    Go { page: Page }
+    Sort { by: Column }
+    Pick { show: u64 }
+    Query { text: str }
+    Select { pid: i32 }
+    Scroll { dy: f32, view: f32 }
+    Choose { at: u64 }
+    Open { at: u64 }
+    Rescan
+}
+
+pub struct State {
+    pub page: Page = .Processes
+    pub me: u32 = 0
+    pub rows: Vec<Proc> = []
+    pub shown: Vec<u64> = []
+    pub sort: Column = .Memory
+    pub down: bool = true
+    pub show: Show = .Mine
+    pub query: str = ""
+    pub selected: i32 = 0
+    pub top: f32 = 0.0
+    /// The sampler should read again.
+    pub due: bool = true
+    pub lines: Vec<nanokeep.Line> = nanokeep.waiting_lines()
+    pub scanning: bool = false
+    /// The scanner should start.
+    pub ask: bool = true
+    pub open: Option<u64> = .None
+    pub problem: str = ""
+}
+
+priv fn shows() -> Vec<Show> { [.All, .Apps, .Mine, .System] }
+
+pub fn show_index(show: Show) -> u64 {
+    match show {
+        .All => 0
+        .Apps => 1
+        .Mine => 2
+        .System => 3
+    }
+}
+
+pub fn State.refresh(mut s: State) { s.shown = visible(s.rows, s.show, s.query, s.sort, s.down, s.me) }
+
+/// Takes what the scanner sent. True when the screen has to be drawn again.
+pub fn State.take(mut s: State, move found: nanokeep.Found) -> bool {
+    match move found {
+        .Line { at, line } => nanokeep.accept(mut s.lines, at, move line)
+        .Done => { s.scanning = false }
+        .Failed { why } => {
+            s.scanning = false
+            s.problem = move why
+        }
+    }
+    s.page == .Cleanup
+}
+
+pub fn max_top(total: u64, view: f32) -> f32 { std.num.max(total.to_f32() * ROW - view, 0.0) }
+
+/// The rows on screen when the list is scrolled down by `top`.
+pub fn list_at(top: f32, total: u64, view: f32) -> ui.ListAt {
+    let y = std.num.clamp(top, 0.0, max_top(total, view))
+    let first = (y / ROW).to_u64()
+    let end = std.num.min(first + (view / ROW).to_u64() + 2, total)
+    ui.ListAt { first, end, anchor: first, top: first.to_f32() * ROW - y, sticky: .None, count: total }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Tick => { s.due = s.page == .Processes }
+        .Poll => {}
+        .Go { page } => {
+            s.page = page
+            if page == .Processes { s.due = true }
+        }
+        .Sort { by } => {
+            s.down = if s.sort == by { !s.down } else { by.starts_down() }
+            s.sort = by
+            s.top = 0.0
+            s.refresh()
+        }
+        .Pick { show } => {
+            s.show = shows()[show]
+            s.top = 0.0
+            s.refresh()
+        }
+        .Query { text } => {
+            s.query = move text
+            s.top = 0.0
+            s.refresh()
+        }
+        .Select { pid } => { s.selected = if s.selected == pid { 0 } else { pid } }
+        .Scroll { dy, view } => { s.top = std.num.clamp(std.num.min(s.top, max_top(s.shown.len(), view)) + dy, 0.0, max_top(s.shown.len(), view)) }
+        .Choose { at } => { if at < s.lines.len() { s.lines[at].picked = !s.lines[at].picked } }
+        .Open { at } => { s.open = if s.open == .Some(at) { .None } else { .Some(at) } }
+        .Rescan => {
+            if s.scanning { return }
+            s.problem = ""
+            s.ask = true
+        }
+    }
+}

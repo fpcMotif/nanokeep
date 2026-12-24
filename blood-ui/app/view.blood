@@ -1,0 +1,198 @@
+namespace nanokeep.app
+
+const WIDTH: f32 = 1100.0
+const HEIGHT: f32 = 720.0
+const SIDEBAR: f32 = 176.0
+const ROW: f32 = 24.0
+const TITLE_BAR: f32 = 36.0
+const FOOT: f32 = 12.0
+const HEAD: f32 = 40.0
+const GAP: f32 = 8.0
+const BIG_MEMORY: u64 = 1_000_000_000
+
+priv fn ink() -> ui.Color { ui.Color.srgb(232, 232, 236, 1.0) }
+priv fn muted() -> ui.Color { ui.Color.srgb(150, 150, 160, 1.0) }
+priv fn warn() -> ui.Color { ui.Color.srgb(255, 179, 64, 1.0) }
+priv fn picked_bg() -> ui.Color { ui.Color.srgb(52, 92, 168, 1.0) }
+priv fn hover_bg() -> ui.Color { ui.Color.srgb(44, 44, 52, 1.0) }
+priv fn card_bg() -> ui.Color { ui.Color.srgb(30, 30, 36, 1.0) }
+
+priv fn words(size: f32, face: u8, color: ui.Color) -> ui.Style {
+    ui.Style { color: .Some(color), font: ui.Font { size_pt: size, face, explicit_face: true } }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(ui.Color.srgb(22, 22, 27, 1.0)) })
+    v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, style: side, pad: ui.Insets { left: 10.0, top: 44.0, right: 10.0, bottom: 10.0 } }) { mut v =>
+            tab(mut v, "processes", "Processes", s.page == .Processes, .Processes)
+            tab(mut v, "cleanup", "Cleanup", s.page == .Cleanup, .Cleanup)
+        }
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0, top: TITLE_BAR, right: 16.0, bottom: FOOT }, gap: GAP }) { mut v =>
+            match s.page {
+                .Processes => processes(s, mut v)
+                .Cleanup => cleanup(s, mut v)
+            }
+        }
+    }
+}
+
+priv fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, page: Page) {
+    let base = words(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { ink() } else { muted() })
+    let st = v.style(ui.Style { bg: if on { .Some(picked_bg()) } else { .None }, hover_bg: .Some(if on { picked_bg() } else { hover_bg() }), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), ..base })
+    v.button_box(key, label, .Fill, .Fixed { pt: 30.0 }, st, Msg.Go { page })
+}
+
+priv fn heading(mut v: ui.View<Msg>, title: str, note: str) {
+    let big = v.style(words(17.0, ui.FACE_BOLD, ink()))
+    let small = v.style(words(11.0, ui.FACE_REGULAR, muted()))
+    v.col("head", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        v.text("title", title, big)
+        v.text("count", note, small)
+    }
+}
+
+priv fn column_width(c: Column) -> ui.Sizing {
+    match c {
+        .Name => .Fill
+        .Cpu => .Fixed { pt: 64.0 }
+        .Memory => .Fixed { pt: 96.0 }
+        .Threads => .Fixed { pt: 80.0 }
+        .Disk => .Fixed { pt: 90.0 }
+        .Time => .Fixed { pt: 90.0 }
+        .Pid => .Fixed { pt: 64.0 }
+        .User => .Fixed { pt: 110.0 }
+    }
+}
+
+priv fn side(c: Column) -> ui.TextAlign {
+    match c {
+        .Name => .Left
+        .User => .Left
+        _ => .Right
+    }
+}
+
+priv fn cell_style(c: Column, color: ui.Color, face: u8) -> ui.Style {
+    ui.Style {
+        color: .Some(color), font: ui.Font { size_pt: 12.0, face, align: side(c), explicit_face: true },
+        pad: ui.Insets.xy(6.0, 4.0),
+    }
+}
+
+/// The height left for process rows in a window this tall.
+pub fn rows_height(window: f32) -> f32 {
+    std.num.max(window - TITLE_BAR - FOOT - HEAD - ROW - 2.0 * GAP, ROW)
+}
+
+priv fn processes(s: State, mut v: ui.View<Msg>) {
+    let picked = v.style(ui.Style { bg: .Some(picked_bg()), radius: 5.0 })
+    let plain = v.style(ui.Style { hover_bg: .Some(hover_bg()), radius: 5.0 })
+    let cols = columns()
+    v.row("bar", ui.Box { h: .Fixed { pt: HEAD }, align: .Center, gap: 12.0 }) { mut v =>
+        heading(mut v, "Processes", "${s.shown.len()} shown · ${s.rows.len()} in all")
+        v.field("search", "Search processes", s.query, ui.FieldSpec { w: .Fixed { pt: 180.0 } }) { move text => Msg.Query { text: move text } }
+        ui.kit.segments(mut v, "show", ["All", "Apps", "Mine", "System"], show_index(s.show), 260.0, .Dark) { i => Msg.Pick { show: i } }
+    }
+    v.row("columns", ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
+        for c in cols {
+            let arrow = if s.sort != c { "" } else if s.down { " ↓" } else { " ↑" }
+            let st = v.style(cell_style(c, if s.sort == c { ink() } else { muted() }, ui.FACE_SEMIBOLD))
+            v.button_box(c.title(), "${c.title()}${arrow}", column_width(c), .Fill, st, Msg.Sort { by: c })
+        }
+    }
+    let name_mine = v.style(cell_style(.Name, ink(), ui.FACE_REGULAR))
+    let name_other = v.style(cell_style(.Name, muted(), ui.FACE_REGULAR))
+    let number = v.style(cell_style(.Cpu, ink(), ui.FACE_REGULAR))
+    let number_muted = v.style(cell_style(.Cpu, muted(), ui.FACE_REGULAR))
+    let number_warn = v.style(cell_style(.Cpu, warn(), ui.FACE_REGULAR))
+    let view = rows_height(v.height())
+    if s.shown.is_empty() {
+        let small = v.style(words(12.0, ui.FACE_REGULAR, muted()))
+        v.text("none", if s.rows.is_empty() { "Reading processes…" } else { "No process matches." }, small)
+        return
+    }
+    let at = list_at(s.top, s.shown.len(), view)
+    v.list("rows", ui.Box { w: .Fill, h: .Fixed { pt: view } }, at) { mut v =>
+        for i in at.first..at.end {
+            let p = s.rows[s.shown[i]]
+            let back = if s.selected == p.pid { picked } else { plain }
+            v.row_ix(i, ui.Box { style: back, h: .Fixed { pt: ROW } }) { mut v =>
+                v.on_click(Msg.Select { pid: p.pid })
+                for c in cols {
+                    let st = match c {
+                        .Name => if p.uid == s.me { name_mine } else { name_other }
+                        .User => name_other
+                        .Pid => number_muted
+                        .Disk => number_muted
+                        .Memory => if p.memory > BIG_MEMORY { number_warn } else { number }
+                        _ => number
+                    }
+                    v.text_box(c.title(), p.cell(c), column_width(c), .Fill, st)
+                }
+            }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(Msg.Scroll { dy, view })
+            _ => .Pass
+        }
+    }
+}
+
+priv fn cleanup(s: State, mut v: ui.View<Msg>) {
+    let note = if !s.problem.is_empty() { s.problem.clone() } else if s.scanning { "Scanning. This only looks, nothing is changed." } else { "This only looks, nothing is changed." }
+    v.row("bar", ui.Box { h: .Fixed { pt: HEAD }, align: .Center, gap: 12.0 }) { mut v =>
+        heading(mut v, "Cleanup", note)
+        let st = v.style(ui.Style { bg: .Some(card_bg()), hover_bg: .Some(hover_bg()), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0), ..words(12.0, ui.FACE_MEDIUM, if s.scanning { muted() } else { ink() }) })
+        v.button_box("rescan", if s.scanning { "Scanning…" } else { "Scan again" }, .Fixed { pt: 96.0 }, .Fixed { pt: 28.0 }, st, Msg.Rescan)
+    }
+    let total = v.style(words(14.0, ui.FACE_SEMIBOLD, ink()))
+    v.text("total", nanokeep.total_text(s.lines), total)
+    v.scroll("lines", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+        for i in 0..s.lines.len() { category_row(s, mut v, i) }
+    }
+}
+
+priv fn category_row(s: State, mut v: ui.View<Msg>, i: u64) {
+    let l = s.lines[i]
+    let opened = s.open == .Some(i)
+    let card = v.style(ui.Style { bg: .Some(card_bg()), radius: 8.0 })
+    let row = v.style(ui.Style { hover_bg: .Some(hover_bg()), radius: 8.0 })
+    let title = v.style(words(13.0, ui.FACE_SEMIBOLD, ink()))
+    let size = v.style(words(13.0, ui.FACE_SEMIBOLD, if l.state == .NoAccess { warn() } else if l.state == .Waiting { muted() } else { ink() }))
+    let small = v.style(words(11.0, ui.FACE_REGULAR, muted()))
+    let base = words(12.0, ui.FACE_MEDIUM, ink())
+    let choose = v.style(ui.Style { bg: .Some(if l.picked { picked_bg() } else { ui.Color.srgb(52, 52, 60, 1.0) }), radius: 6.0, pad: ui.Insets.xy(10.0, 5.0), ..base })
+    v.col(l.name, ui.Box { w: .Fill, style: card }) { mut v =>
+        v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, gap: 12.0, style: row, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.on_click(Msg.Open { at: i })
+            v.text_box("arrow", if opened { "▾" } else { "▸" }, .Fixed { pt: 12.0 }, .Hug, small)
+            v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("title", l.title, title)
+                v.text("files", l.files_text(), small)
+            }
+            v.text("size", l.size_text(), size)
+            v.button_box("choose", if l.picked { "Selected" } else { "Select" }, .Fixed { pt: 84.0 }, .Fixed { pt: 28.0 }, choose, Msg.Choose { at: i })
+        }
+        if opened { items(l, mut v) }
+    }
+}
+
+priv fn items(l: nanokeep.Line, mut v: ui.View<Msg>) {
+    let small = v.style(words(11.5, ui.FACE_REGULAR, muted()))
+    v.col("items", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: 36.0, top: 2.0, right: 12.0, bottom: 10.0 } }) { mut v =>
+        if l.state == .Waiting { v.text("none", "Not read yet.", small) }
+        if l.state == .NoAccess { v.text("none", "Give this app Full Disk Access in System Settings to see it.", small) }
+        if l.state == .Ready && l.top.is_empty() { v.text("none", "Nothing here.", small) }
+        for i in 0..l.top.len() {
+            v.row_ix(i, ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                v.text_box("path", ui.tokens.fit(l.top[i].path, 90, .Middle), .Fill, .Hug, small)
+                v.text("size", "${nanokeep.human(l.top[i].bytes)}${if l.top[i].whole { "" } else { " or more" }}", small)
+            }
+        }
+        if l.count > l.top.len() { v.text("more", "and ${nanokeep.counted(l.count - l.top.len(), "more item", "more items")}", small) }
+        if l.skipped > 0 { v.text("skipped", nanokeep.counted(l.skipped, "item skipped", "items skipped"), small) }
+    }
+}

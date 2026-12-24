@@ -1,0 +1,71 @@
+namespace nanokeep
+
+priv fn size_of(bytes: u64, files: u64) -> Size { Size { shape: .Folder, bytes, files, newest: 0, whole: true } }
+
+priv fn section(at: u64, sizes: Vec<u64>, denied: bool) -> Section {
+    let items: Vec<Item> = []
+    for i in 0..sizes.len() { items.push(Item { path: "/Users/me/x$i", repo: .None, size: size_of(sizes[i], 2) }) }
+    let all = catalog()
+    let c = all.swap_remove(at) ?? category("none", "None", false, [])
+    Section { category: move c, items, skipped: [], denied }
+}
+
+test "a blocked folder reads as no access and never as zero bytes" {
+    let l = line_of(section(7, [], true), "/Users/me")
+    assert l.state == .NoAccess
+    assert l.size_text() == "No access"
+    let part = line_of(section(7, [1500], true), "/Users/me")
+    assert part.state == .Ready && part.size_text() == "1.5 KB"
+    assert part.files_text() == "2 files, part has no access"
+}
+
+test "a line carries only its largest items, written from home" {
+    let l = line_of(section(0, [9, 8, 7, 6, 5, 4, 3, 2], false), "/Users/me")
+    assert l.top.len() == TOP_ITEMS && l.count == 8 && l.bytes == 44
+    assert l.top[0].path == "~/x0"
+    assert under_home("/Users/meg/x", "/Users/me") == "/Users/meg/x"
+}
+
+test "the first picks come from the catalog and survive results and a new scan" {
+    let lines = waiting_lines()
+    assert lines.len() == 8
+    assert lines[0].picked && !lines[1].picked && !lines[7].picked
+    lines[0].picked = false
+    lines[1].picked = true
+    accept(mut lines, 0, line_of(section(0, [1000], false), ""))
+    accept(mut lines, 1, line_of(section(1, [2000], false), ""))
+    assert !lines[0].picked && lines[1].picked
+    restart(mut lines)
+    assert lines[1].picked && lines[1].state == .Waiting && lines[1].bytes == 0
+}
+
+test "the total counts only picked lines that have been read" {
+    let lines = waiting_lines()
+    accept(mut lines, 0, line_of(section(0, [1000], false), ""))
+    accept(mut lines, 1, line_of(section(1, [5000], false), ""))
+    assert picked_total(lines) == (1000, 2)
+    lines[1].picked = true
+    assert picked_total(lines) == (6000, 4)
+    assert total_text(lines) == "Selected: 6.0 KB in 4 files"
+}
+
+test "a scan finds the sizes of a small home folder" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        let made = dir.join("home")?
+        std.sys.Fs.make_dir_all(made)?
+        let home = std.sys.Fs.resolve(made)?
+        std.sys.Fs.make_dir_all("$home/Library/Caches/one")?
+        std.sys.Fs.make_dir_all("$home/Library/Caches/com.apple.kept")?
+        std.sys.Fs.make_dir_all("$home/Downloads")?
+        std.sys.write_text("$home/Library/Caches/one/a", "some text")?
+        std.sys.write_text("$home/Library/Caches/com.apple.kept/b", "apple text")?
+        std.sys.write_text("$home/Downloads/app.dmg", "installer")?
+        std.sys.write_text("$home/Downloads/letter.txt", "mine")?
+        let found = scan(catalog(), tidy(home), "", 2000000000)
+        assert found[0].items.len() == 1 && found[0].files() == 1 && found[0].bytes() > 0
+        assert found[4].items.len() == 1 && found[4].files() == 1
+        assert found[1].items.is_empty() && !found[1].denied
+    }
+}

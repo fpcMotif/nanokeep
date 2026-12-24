@@ -1,0 +1,10 @@
+# nanokeep in Blood `ui`, with one list in clots
+
+A trial on Blood 0.0.22. It only looks and reports: there is no Trash, delete or quit button.
+
+- `../blood/`: the scanner. `feed.blood` sends its results to a window, one category at a time.
+- `app/`: one window with Processes and Cleanup, in Blood `ui`.
+- `cleanup-clots/`: the Cleanup list in clots, in its own window. `cleanup.rx` is the source, `generate.sh` makes `generated.blood`, and `screen.blood` adds side-by-side rows, scrolling and resizing.
+- `clots/`: clots 1901e64 by devagrawal09, MIT, see `clots/LICENSE`. Only `package.blood` differs.
+
+`./check.sh` tests, builds, compares both lists and takes pictures. `./measure.sh` takes the five numbers from `porting-plans/README.md`.

@@ -1,0 +1,44 @@
+namespace nanokeep.app
+
+@derive(Copy)
+pub struct Seen {
+    pub start: u64
+    pub cpu_ns: u64
+    pub disk: u64
+}
+
+pub struct Sampler {
+    pub seen: Map<i32, Seen>
+    pub users: Map<u32, str>
+    pub at: u64
+}
+
+pub fn Sampler.new() -> Sampler {
+    Sampler { seen: Map.new(), users: Map.new(), at: 0 }
+}
+
+pub fn Sampler.read(mut m: Sampler) -> Vec<Proc> needs { Kernel, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let elapsed = if m.at == 0 || now <= m.at { 0 } else { now - m.at }
+    m.at = now
+    let next: Map<i32, Seen> = Map.new()
+    let out: Vec<Proc> = []
+    for r in read_all() {
+        let cpu: f64 = 0.0
+        let disk_rate: f64 = 0.0
+        if elapsed > 0 {
+            if m.seen.get_view(r.pid) is .Some(old) && old.start == r.start && r.cpu_ns >= old.cpu_ns && r.disk >= old.disk {
+                cpu = (r.cpu_ns - old.cpu_ns).to_f64() * 100.0 / elapsed.to_f64()
+                disk_rate = (r.disk - old.disk).to_f64() * 1.0e9 / elapsed.to_f64()
+            }
+        }
+        if r.known { next.insert(r.pid, Seen { start: r.start, cpu_ns: r.cpu_ns, disk: r.disk }) }
+        if !m.users.contains(r.uid) { m.users.insert(r.uid, user_name(r.uid)) }
+        out.push(Proc {
+            pid: r.pid, uid: r.uid, name: r.name.clone(), user: m.users.get_cloned(r.uid) ?? "", bundled: r.bundled,
+            known: r.known, cpu, memory: r.memory, threads: r.threads, disk_rate, cpu_ns: r.cpu_ns,
+        })
+    }
+    m.seen = move next
+    out
+}

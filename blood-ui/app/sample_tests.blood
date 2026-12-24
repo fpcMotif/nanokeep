@@ -1,0 +1,16 @@
+namespace nanokeep.app
+
+test "the sampler reads this process and measures rates on the second read" {
+    provide { std.sys.Host, Kernel } {
+        let sampler = Sampler.new()
+        let first = sampler.read()
+        let second = sampler.read()
+        assert first.len() > 10
+        assert second.len() > 10
+        let mine = visible(second, .Mine, "", .Memory, true, Kernel.uid())
+        assert !mine.is_empty()
+        assert second[mine[0]].known
+        assert second[mine[0]].memory > 0
+        assert !second[mine[0]].user.is_empty()
+    }
+}
