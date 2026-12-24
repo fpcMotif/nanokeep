@@ -58,31 +58,36 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Run nanokeep").dependOn(&run.step);
 
-    const Journey = struct { label: []const u8, expect: []const u8 };
+    const Journey = struct { name: []const u8, script: []const u8, dark: bool = false };
     const journeys = [_]Journey{
-        .{ .label = "Overview", .expect = "Memory by Type" },
-        .{ .label = "Processes", .expect = "Force Quit" },
-        .{ .label = "CPU", .expect = "Processor Load" },
-        .{ .label = "Memory", .expect = "Swap" },
-        .{ .label = "GPU", .expect = "Engines" },
-        .{ .label = "Disk", .expect = "Disk Activity" },
-        .{ .label = "Network", .expect = "Network Activity" },
-        .{ .label = "Energy", .expect = "Keeping Awake" },
-        .{ .label = "Apps", .expect = "Uninstall" },
-        .{ .label = "Cleanup", .expect = "Scan" },
-        .{ .label = "About This Mac", .expect = "Hardware" },
+        .{ .name = "overview", .script = "click:Overview;live:2.5;move:Memory by Type" },
+        .{ .name = "processes", .script = "click:Processes;live:2.5;move:Force Quit" },
+        .{ .name = "cpu", .script = "click:CPU;live:2.5;move:Processor Load" },
+        .{ .name = "memory", .script = "click:Memory;live:2.5;move:Swap" },
+        .{ .name = "gpu", .script = "click:GPU;live:2.5;move:Engines" },
+        .{ .name = "disk", .script = "click:Disk;live:2.5;move:Disk Activity" },
+        .{ .name = "network", .script = "click:Network;live:2.5;move:Network Activity" },
+        .{ .name = "energy", .script = "click:Energy;live:2.5;move:Keeping Awake" },
+        .{ .name = "apps", .script = "click:Apps;live:2.5;move:Uninstall" },
+        .{ .name = "cleanup", .script = "click:Cleanup;live:2.5;move:Scan" },
+        .{ .name = "about", .script = "click:About This Mac;live:2.5;move:Hardware" },
+        .{ .name = "cpu-show-all", .script = "click:CPU;live:2.5;click:Show All;move:Force Quit" },
+        .{ .name = "cleanup-cancel", .script = "click:Cleanup;click:Scan;move:Cancel;click:Cancel;live:2;move:Scan stopped" },
+        .{ .name = "memory-dark", .script = "click:Memory;live:2.5;move:Swap", .dark = true },
     };
     const e2e_step = b.step("e2e", "Drive the built macOS app through every page and fail on missing text or leaks");
     const leak_check = b.addSystemCommand(&.{ "/bin/sh", "-c", "status=0; for f; do if /usr/bin/grep -q leaked \"$f\"; then cat \"$f\"; status=1; fi; done; exit $status", "leak-check" });
     leak_check.has_side_effects = true;
     for (journeys) |j| {
-        const drive = b.addRunArtifact(exe);
+        const drive = b.addSystemCommand(&.{ "/bin/sh", "-c", "err=$1; shift; \"$@\" 2>\"$err\"; code=$?; [ $code = 0 ] || cat \"$err\" >&2; exit $code", j.name });
         drive.has_side_effects = true;
-        drive.addArg(b.fmt("--nanoui-script=click:{s};live:2.5;move:{s}", .{ j.label, j.expect }));
+        leak_check.addFileArg(drive.addOutputFileArg("stderr.txt"));
+        drive.addArtifactArg(exe);
+        drive.addArg(b.fmt("--nanoui-script={s}", .{j.script}));
+        if (j.dark) drive.addArg("--nanoui-dark");
         const shot = drive.addPrefixedOutputFileArg("--nanoui-snapshot=", "page.png");
         drive.expectExitCode(0);
-        leak_check.addFileArg(drive.captureStdErr(.{}));
-        e2e_step.dependOn(&b.addInstallFile(shot, b.fmt("e2e/{s}.png", .{j.label})).step);
+        e2e_step.dependOn(&b.addInstallFile(shot, b.fmt("e2e/{s}.png", .{j.name})).step);
     }
     e2e_step.dependOn(&leak_check.step);
 
@@ -119,6 +124,8 @@ pub fn build(b: *std.Build) void {
     const tests_run = b.addRunArtifact(tests);
     tests_run.setCwd(b.path("."));
     test_step.dependOn(&tests_run.step);
+    test_step.dependOn(&exe.step);
+    test_step.dependOn(&bench.step);
 
     const tidy = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/tidy.zig"),

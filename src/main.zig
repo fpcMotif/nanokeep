@@ -9,7 +9,7 @@ extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn clock_gettime_nsec_np(clock: c_int) u64;
 
 const CLOCK_MONOTONIC_RAW = 4;
-const reader_drain_steps_max = 60;
+const drain_steps_max = 60;
 
 pub fn seconds() f64 {
     return @as(f64, @floatFromInt(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))) / std.time.ns_per_s;
@@ -68,12 +68,18 @@ fn snapshot(a: *App, app: *nanoui.App, path: []const u8) !void {
     t.settle(2);
     try t.runScript(app.flags.script);
     try t.screenshot(path);
-    for (0..reader_drain_steps_max) |_| {
-        const r = a.reader orelse break;
-        if (!r.busy) break;
+    for (0..drain_steps_max) |_| {
+        if (!settling(a)) break;
         nanoui.runFor(0.05);
     }
     std.debug.print("nanokeep: wrote {s}\n", .{path});
+}
+
+fn settling(a: *const App) bool {
+    if (a.reader) |r| if (r.busy) return true;
+    const w = a.window orelse return false;
+    const s = w.surface orelse return false;
+    return s.tick_scheduled or s.rest_scheduled;
 }
 
 pub fn main(init: std.process.Init) !void {
