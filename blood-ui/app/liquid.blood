@@ -51,7 +51,7 @@ pub struct Liquid {
 
 /// Compiles the shaders. False when this Mac cannot run them, and the map then shows flat cells.
 pub fn Liquid.dress(mut l: Liquid, host: u64) -> bool needs { Skin } {
-    l.on = Skin.register(host, VESSEL, VESSEL_SHADER, "vessel_fs") == VESSEL && Skin.register(host, HALO, HALO_SHADER, "halo_fs") == HALO && Skin.register(host, DROP, DROP_SHADER, "drop_fs") == DROP
+    l.on = Skin.register(host, VESSEL, SHADER, "vessel_fs") == VESSEL && Skin.register(host, HALO, SHADER, "halo_fs") == HALO && Skin.register(host, DROP, SHADER, "drop_fs") == DROP
     l.on
 }
 
@@ -161,7 +161,8 @@ priv fn Vessel.flow(mut v: Vessel, dt: f32, calm: f32) -> bool {
     false
 }
 
-priv fn Vessel.depth_now(v: Vessel) -> f32 { std.num.max(v.h * v.level - air(v.h), 1.0) }
+/// How deep the liquid stands. It fills the room under the air, which the shader works out the same way.
+priv fn Vessel.depth_now(v: Vessel) -> f32 { std.num.max((v.h - air(v.h)) * v.level, 1.0) }
 
 /// The number of half waves of wave `n` per point, times pi.
 priv fn Vessel.k(v: Vessel, n: u64) -> f32 { (n + 1).to_f32() * 3.14159265 / std.num.max(v.w, 1.0) }
@@ -172,8 +173,8 @@ priv fn Vessel.rate2(v: Vessel, n: u64, deep: f32) -> f32 {
     GRAVITY * v.k(n) * (1.0 - e) / (1.0 + e)
 }
 
-/// The gap between the surface of a full vessel and its lid. The shader has the same rule.
-priv fn air(h: f32) -> f32 { if h < 30.0 { 0.0 } else { std.num.min(h * 0.10, 24.0) } }
+/// The room under the lid that stays empty, so that the surface does not run through the labels.
+priv fn air(h: f32) -> f32 { if h < 30.0 { 0.0 } else { std.num.min(h * 0.45, 40.0) } }
 
 /// Pushes the liquid at `x` points from the left edge, with `force` points per second.
 priv fn Vessel.splash(mut v: Vessel, x: f32, force: f32) {
@@ -211,7 +212,8 @@ pub fn drop(r: ui.Rect, level: f32) -> ui.PaintRect {
     ui.PaintRect { at: r, material: DROP, fill: ui.Color { r: std.num.clamp(level, 0.0, 1.0), g: 0.0, b: 0.0, a: 1.0 } }
 }
 
-priv const VESSEL_SHADER: str = """
+// One source for all three: Metal compiles it once and answers the other two from its cache.
+priv const SHADER: str = """
 constant float PI2 = 6.28318530718f;
 
 static float hash1(float n) { return fract(sin(n * 127.1f) * 43758.5453f); }
@@ -240,7 +242,7 @@ static float swell(float x, float w, float3 wave, float stir, float seed, float 
     float k = PI2 * 0.5f * x / w;
     float s = wave.x * cos(k) + wave.y * cos(2.0f * k) + wave.z * cos(3.0f * k);
     float a = PI2 * t;
-    s += smoothstep(40.0f, 200.0f, w) * (1.3f * sin(x * 0.031f + seed * 1.9f) + 0.5f * sin(x * 0.073f + seed * 4.3f));
+    s += smoothstep(40.0f, 200.0f, w) * (2.1f * sin(x * 0.029f + seed * 1.9f) + 0.8f * sin(x * 0.071f + seed * 4.3f));
     s += stir * (2.1f * sin(x * 0.043f + 3.0f * a + seed) + 1.3f * sin(x * 0.097f - 5.0f * a + seed * 2.3f) + 0.6f * sin(x * 0.21f + 8.0f * a + seed * 4.1f));
     return s;
 }
@@ -295,9 +297,9 @@ fragment QuadFOut vessel_fs(
 
     float wet = 0.0f;
     if (!group && level > 0.0015f) {
-        // The gap under the lid. A low vessel has none.
-        float air = size.y < 30.0f ? 0.0f : min(size.y * 0.10f, 24.0f);
-        float top = max(size.y * (1.0f - level), air);
+        // The liquid fills the room under the labels. A low vessel has none.
+        float air = size.y < 30.0f ? 0.0f : min(size.y * 0.45f, 40.0f);
+        float top = air + (size.y - air) * (1.0f - level);
         float up = top * 0.85f, below = min((size.y - top) * 0.6f, 60.0f);
         // The pointer depresses the surface locally. The displaced liquid rises on both sides.
         float dx = (p.x - float(q.radii.x) * size.x) / clamp(size.x * 0.11f, 10.0f, 48.0f);
@@ -313,7 +315,7 @@ fragment QuadFOut vessel_fs(
 
         float sunk = max(p.y - max(front, 0.0f), 0.0f);
         // Fresh blood at the surface, deep blood below.
-        float3 fresh = float3(0.46f, 0.0052f, 0.0190f), rich = float3(0.20f, 0.0026f, 0.0100f), deep = float3(0.060f, 0.0011f, 0.0048f);
+        float3 fresh = float3(0.30f, 0.0034f, 0.0135f), rich = float3(0.150f, 0.0020f, 0.0082f), deep = float3(0.052f, 0.0010f, 0.0044f);
         float reach = clamp(size.y * 0.85f, 40.0f, 360.0f);
         float3 blood = mix(fresh, rich, smoothstep(0.0f, reach * 0.40f, sunk));
         blood = mix(blood, deep, smoothstep(reach * 0.22f, reach, sunk));
@@ -322,31 +324,32 @@ fragment QuadFOut vessel_fs(
         blood = mix(blood, blood * 0.45f, wall * 0.75f);
         if (fine > 0.0f) {
             // Light that the surface bends into moving lines.
-            float2 g = float2(p.x, sunk) * 0.028f + seed;
+            float2 g = float2(p.x, sunk) * 0.020f + seed;
             float drift = sin(PI2 * turn) * 0.9f;
             float n1 = noise2(g * float2(1.0f, 1.7f) + float2(drift, cos(PI2 * turn) * 0.6f));
             float n2 = noise2(turned(g) * 2.1f + float2(-cos(PI2 * turn) * 0.8f, drift));
             float ridge = 1.0f - abs(n1 + n2 - 1.0f) * 2.6f;
-            blood += fine * float3(0.24f, 0.012f, 0.012f) * pow(clamp(ridge, 0.0f, 1.0f), 3.0f) * exp(-sunk / (reach * 0.22f));
+            blood += fine * float3(0.085f, 0.0040f, 0.0044f) * pow(clamp(ridge, 0.0f, 1.0f), 3.0f) * exp(-sunk / (reach * 0.20f));
             // Slow darker clouds in the depth.
             float2 h2 = turned(float2(p.x, p.y * 1.4f)) * 0.011f + seed * 3.0f + float2(drift * 0.25f, 0.0f);
             blood *= 1.0f - fine * 0.30f * smoothstep(0.30f, 0.80f, 0.68f * noise2(h2) + 0.32f * noise2(turned(h2) * 2.3f));
             // Bubbles.
-            for (int i = 0; i < 5 && stir > 0.03f; i++) {
+            for (int i = 0; i < 4 && stir > 0.03f && small > 90.0f; i++) {
                 float h = hash1(seed * 7.0f + float(i) * 13.7f), rise = fract(turn * float(1 + i % 3) + h);
                 float2 at = float2((0.08f + 0.84f * hash1(h * 91.0f)) * size.x + sin(rise * 19.0f + h * 6.0f) * 3.0f, size.y - rise * (size.y - front));
-                float br = 1.1f + 2.4f * hash1(h * 37.0f), dist = length(p - at);
+                float br = 0.9f + 1.5f * hash1(h * 37.0f), dist = length(p - at);
                 float ring = smoothstep(br + 0.7f, br, dist) * (0.25f + 0.75f * smoothstep(br * 0.4f, br, dist));
-                blood += float3(0.55f, 0.11f, 0.09f) * ring * smoothstep(0.03f, 0.3f, stir) * smoothstep(1.0f, 0.9f, rise) * smoothstep(0.0f, 0.06f, rise);
+                blood += float3(0.22f, 0.030f, 0.026f) * ring * smoothstep(0.03f, 0.3f, stir) * smoothstep(1.0f, 0.9f, rise) * smoothstep(0.0f, 0.06f, rise);
             }
         }
         // The bright skin just below the surface, and the glow of the air above it.
-        float calm = 1.0f - 0.7f * quiet;
-        blood += calm * (float3(0.34f, 0.034f, 0.028f) * exp(-sunk / 1.6f) + float3(0.10f, 0.004f, 0.006f) * exp(-sunk / (8.0f + 8.0f * fine)));
+        // A small vessel gets less of both, or a crowd of them flickers.
+        float calm = (1.0f - 0.7f * quiet) * (0.45f + 0.55f * smoothstep(20.0f, 90.0f, small));
+        blood += calm * (float3(0.24f, 0.022f, 0.019f) * exp(-sunk / 1.4f) + float3(0.060f, 0.0024f, 0.0038f) * exp(-sunk / (8.0f + 8.0f * fine)));
         float over = max(back - p.y, 0.0f);
-        c += float3(0.066f, 0.0032f, 0.0044f) * exp(-over / (6.0f + small * 0.05f)) * (1.0f - wet) * calm;
+        c += float3(0.040f, 0.0020f, 0.0028f) * exp(-over / (6.0f + small * 0.05f)) * (1.0f - wet) * calm;
         float across = clamp((p.y - back) / max(front - back, 0.5f), 0.0f, 1.0f);
-        float3 skin = mix(float3(0.20f, 0.0060f, 0.0100f), float3(0.66f, 0.095f, 0.072f), across);
+        float3 skin = mix(float3(0.120f, 0.0036f, 0.0065f), float3(0.44f, 0.052f, 0.042f), across);
         if (hot) blood *= 1.25f;
         c = mix(mix(c, skin * calm, face), blood * (1.0f - 0.45f * quiet), wet);
         wet = max(wet, face);
@@ -355,14 +358,14 @@ fragment QuadFOut vessel_fs(
     // Reflections on the front of the glass.
     if (!group && fine > 0.0f) {
         float streak = smoothstep(3.0f, 7.0f, p.x) * smoothstep(13.0f + size.x * 0.02f, 8.0f, p.x) * smoothstep(5.0f, 30.0f, p.y) * smoothstep(5.0f, 60.0f, size.y - p.y);
-        c += fine * streak * mix(0.0040f, 0.026f, wet) * float3(1.0f, 0.72f, 0.70f) * (1.0f - quiet);
+        c += fine * streak * mix(0.0035f, 0.013f, wet)* float3(1.0f, 0.72f, 0.70f) * (1.0f - quiet);
         c += fine * exp(-p.y / 4.0f) * mix(0.004f, 0.022f, wet) * float3(1.0f, 0.75f, 0.72f);
     }
     float rim = clamp(0.5f - (d + 1.0f) / (2.0f * aa), 0.0f, 1.0f);
     float ring = clamp(inside - rim, 0.0f, 1.0f);
     float3 edge = mix(float3(0.050f, 0.034f, 0.036f), float3(0.022f, 0.015f, 0.016f), down);
     if (group && !outer) edge *= 0.70f;
-    edge = mix(edge, mix(float3(0.55f, 0.050f, 0.050f), float3(0.20f, 0.004f, 0.012f), smoothstep(0.0f, 0.9f, down)), wet * 0.85f);
+    edge = mix(edge, mix(float3(0.36f, 0.026f, 0.030f), float3(0.15f, 0.003f, 0.010f), smoothstep(0.0f, 0.9f, down)), wet * 0.85f);
     if (hot) edge = mix(edge, float3(0.62f, 0.50f, 0.47f), 0.62f);
     c = mix(c, edge, ring * (0.35f + 0.65f * smoothstep(4.0f, 14.0f, small)));
     if (picked) {
@@ -373,9 +376,7 @@ fragment QuadFOut vessel_fs(
     o.rgb = ign_dither_srgb(in.pos.xy, o);
     return quad_over(o);
 }
-"""
 
-priv const HALO_SHADER: str = """
 // Light that a full vessel throws on what is around it. Only adds, so it may cross other cells.
 fragment QuadFOut halo_fs(
     QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
@@ -390,13 +391,12 @@ fragment QuadFOut halo_fs(
     float d = sdf_rrect(pt - q.rect.xy - q.rect.zw * 0.5f, half_size, 6.0f, false);
     if (d <= 0.0f || d >= 34.0f) discard_fragment();
     float fall = (exp(-d / 4.5f) * 0.55f + exp(-d / 15.0f) * 0.45f) * smoothstep(34.0f, 14.0f, d);
-    float3 c = float3(0.22f, 0.0050f, 0.0100f) * fall * float(q.fill.x) * cover;
+    float3 c = float3(0.085f, 0.0020f, 0.0042f) * fall * float(q.fill.x) * cover;
     c = max(c + ign_dither(in.pos.xy) * 0.077f * step(0.001f, fall), 0.0f);
     return QuadFOut { float4(c, 0.0f), float4(0.0f) };
 }
-"""
 
-priv const DROP_SHADER: str = """
+// The logo: a drop of glass with blood in it.
 fragment QuadFOut drop_fs(
     QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
     device const ClipRect *clips [[buffer(2)]], constant float2 &target_px [[buffer(4)]]

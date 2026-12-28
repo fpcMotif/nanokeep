@@ -1,0 +1,79 @@
+namespace nanokeep.app
+
+priv fn poured() -> (Liquid, Vec<nanokeep.disk.Cell>) {
+    let tree = nanokeep.disk.example()
+    let cells = nanokeep.disk.cells(tree, 0, 800.0, 500.0)
+    let l = Liquid {}
+    l.pour(tree, cells.view_of(), true)
+    (move l, move cells)
+}
+
+priv fn settle(mut l: Liquid) -> u64 {
+    let frames: u64 = 0
+    while l.flow(1.0 / 60.0) {
+        frames += 1
+        for v in l.cells { assert v.level >= 0.0 && v.level <= 1.0 }
+        assert frames <= 200
+    }
+    frames
+}
+
+test "the liquid swings when a folder opens and then comes to rest" {
+    let (l, _) = poured()
+    assert l.moving
+    assert settle(mut l) > 10
+    assert !l.moving && !l.flow(1.0 / 60.0)
+    for v in l.cells { assert v.level == v.goal && v.stir == 0.0 && v.left == 0.0 && v.wave[0] == 0.0 && v.wave[1] == 0.0 && v.wave[2] == 0.0 }
+}
+
+test "levels follow the sizes of the cells beside each other, and files stay dry" {
+    let tree = nanokeep.disk.example()
+    let (l, cells) = poured()
+    settle(mut l)
+    assert l.cells.len() == cells.len()
+    for i in 0..cells.len() {
+        let c = cells[i]
+        if c.group || c.node == nanokeep.disk.REST || !tree.is_dir(c.node) { assert l.cells[i].level == 0.0; continue }
+        assert l.cells[i].level > 0.14 && l.cells[i].level <= 0.881
+        for j in 0..cells.len() {
+            if cells[j].depth == c.depth && cells[j].top == c.top && l.cells[j].level > 0.0 && cells[j].bytes < c.bytes { assert l.cells[j].level < l.cells[i].level }
+        }
+    }
+}
+
+test "new sizes of the same folder move the levels without a new swing" {
+    let tree = nanokeep.disk.example()
+    let (l, cells) = poured()
+    settle(mut l)
+    l.pour(tree, cells.view_of(), true)
+    assert !l.moving
+    cells[0].rect = ui.Rect.new(0.0, 0.0, 300.0, 300.0)
+    l.pour(tree, cells.view_of(), false)
+    assert !l.moving
+}
+
+test "a touch moves only its cell, and that comes to rest too" {
+    let (l, _) = poured()
+    settle(mut l)
+    let wet: Vec<u64> = []
+    for i in 0..l.cells.len() { if l.cells[i].level > 0.0 { wet.push(i) } }
+    assert wet.len() > 0
+    let before: Vec<f32> = []
+    for v in l.cells { before.push(v.time) }
+    l.touch(wet[0], 20.0, 60.0)
+    assert l.moving
+    for i in 0..l.cells.len() { assert (l.cells[i].left > 0.0) == (i == wet[0]) }
+    assert l.flow(1.0 / 60.0)
+    for i in 0..l.cells.len() { assert (l.cells[i].time == before[i]) == (i != wet[0]) }
+    settle(mut l)
+    l.touch(l.cells.len(), 0.0, 60.0)
+    assert !l.moving
+}
+
+test "an empty map holds no liquid and does not move" {
+    let l = Liquid {}
+    l.pour(nanokeep.disk.Tree.new("/x"), [], true)
+    assert l.cells.is_empty() && !l.moving && !l.flow(1.0 / 60.0)
+    l.touch(0, 1.0, 1.0)
+    assert !l.moving
+}
