@@ -6,16 +6,16 @@ namespace nanokeep.app
 
 pub struct Proc {
     pub pid: i32
-    pub uid: u32
-    pub name: str
-    pub user: str
-    pub bundled: bool
-    pub known: bool
-    pub cpu: f64
-    pub memory: u64
-    pub threads: u64
-    pub disk_rate: f64
-    pub cpu_ns: u64
+    pub uid: u32 = 0
+    pub name: str = ""
+    pub user: str = ""
+    pub bundled: bool = false
+    pub known: bool = false
+    pub cpu: f64 = 0.0
+    pub memory: u64 = 0
+    pub threads: u64 = 0
+    pub disk_rate: f64 = 0.0
+    pub cpu_ns: u64 = 0
 }
 
 pub fn columns() -> Vec<Column> {

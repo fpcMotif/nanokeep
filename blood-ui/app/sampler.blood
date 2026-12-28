@@ -1,44 +1,85 @@
 namespace nanokeep.app
 
-@derive(Copy)
-pub struct Seen {
-    pub start: u64
-    pub cpu_ns: u64
-    pub disk: u64
+priv struct Seen {
+    program: [u64; 3] = [0; 3]
+    confirmed: bool = false
+    disk: u64 = 0
+    at: u64 = 0
+    row: Proc
 }
 
 pub struct Sampler {
-    pub seen: Map<i32, Seen>
-    pub users: Map<u32, str>
-    pub at: u64
+    priv seen: Map<(i32, u64, u64), Seen>
+    priv table: Vec<u8>
 }
 
-pub fn Sampler.new() -> Sampler {
-    Sampler { seen: Map.new(), users: Map.new(), at: 0 }
-}
+pub fn Sampler.new() -> Sampler { Sampler { seen: Map.new(), table: [] } }
 
 pub fn Sampler.read(mut m: Sampler) -> Vec<Proc> needs { Kernel, std.sys.Clock } {
     let now = std.sys.Clock.now()
-    let elapsed = if m.at == 0 || now <= m.at { 0 } else { now - m.at }
-    m.at = now
-    let next: Map<i32, Seen> = Map.new()
-    let out: Vec<Proc> = []
-    for r in read_all() {
-        let cpu: f64 = 0.0
-        let disk_rate: f64 = 0.0
-        if elapsed > 0 {
-            if m.seen.get_view(r.pid) is .Some(old) && old.start == r.start && r.cpu_ns >= old.cpu_ns && r.disk >= old.disk {
-                cpu = (r.cpu_ns - old.cpu_ns).to_f64() * 100.0 / elapsed.to_f64()
-                disk_rate = (r.disk - old.disk).to_f64() * 1.0e9 / elapsed.to_f64()
-            }
-        }
-        if r.known { next.insert(r.pid, Seen { start: r.start, cpu_ns: r.cpu_ns, disk: r.disk }) }
-        if !m.users.contains(r.uid) { m.users.insert(r.uid, user_name(r.uid)) }
-        out.push(Proc {
-            pid: r.pid, uid: r.uid, name: r.name.clone(), user: m.users.get_cloned(r.uid) ?? "", bundled: r.bundled,
-            known: r.known, cpu, memory: r.memory, threads: r.threads, disk_rate, cpu_ns: r.cpu_ns,
-        })
+    let me = Kernel.uid()
+    let base: [u32; 2] = [1, 1]
+    let _ = Kernel.timebase(mut base)
+    let count = read_table(mut m.table)
+    let out: Vec<Proc> = Vec.with_capacity(count)
+    for i in 0..count {
+        let raw: [u8] = m.table.view_of()[i * KINFO_BYTES..(i + 1) * KINFO_BYTES]
+        let pid = std.bytes.load_i32_le(raw, PID_AT)
+        if pid <= 0 { continue }
+        let born = (pid, std.bytes.load_u64_le(raw, START_AT), std.bytes.load_u64_le(raw, START_AT + 8))
+        let k = m.seen.ensure(born, Seen { row: Proc { pid } })
+        m.seen.with_value_mut(k) { mut s => refresh(mut s, raw, now, me, base) }
+        out.push(m.seen.values_view()[k].row.clone())
     }
-    m.seen = move next
+    m.seen.retain { _, s => s.at == now }
     out
+}
+
+priv fn refresh(mut s: Seen, raw: [u8], now: u64, me: u32, base: [u32; 2]) needs { Kernel } {
+    let fresh = s.at == 0
+    let uid = std.bytes.load_u32_le(raw, UID_AT)
+    if fresh || uid != s.row.uid {
+        s.row.uid = uid
+        s.row.user = user_name(uid)
+    }
+    let usage: [u64; 20] = [0; 20]
+    let refused = !fresh && !s.row.known && uid != me
+    let known = !refused && Kernel.usage(s.row.pid, RUSAGE_FLAVOR, mut usage) == 0
+    let program: [u64; 3] = [std.bytes.load_u64_le(raw, COMM_AT), std.bytes.load_u64_le(raw, COMM_AT + 8), usage[0]]
+    let same = program == s.program
+    if !same || !s.confirmed {
+        s.program = program
+        s.confirmed = same
+        let path: [u8; 1024] = [0; 1024]
+        let n = Kernel.path(s.row.pid, mut path, 1024)
+        let full = if n > 0 { text_at(path, 0, n.to_u64()) } else { "" }
+        s.row.name = display_name(full, text_at(raw, COMM_AT, COMM_BYTES))
+        s.row.bundled = full.contains(".app/")
+    }
+    let cpu_ns = usage[2].saturating_add(usage[3]).saturating_mul(base[0].to_u64()) / base[1].to_u64()
+    let disk = usage[18].saturating_add(usage[19])
+    let idle = known && s.row.known && s.row.cpu == 0.0 && cpu_ns == s.row.cpu_ns
+    let rated = known && s.row.known && now > s.at && cpu_ns >= s.row.cpu_ns && disk >= s.disk
+    s.row.cpu = if rated { (cpu_ns - s.row.cpu_ns).to_f64() * 100.0 / (now - s.at).to_f64() } else { 0.0 }
+    s.row.disk_rate = if rated { (disk - s.disk).to_f64() * 1.0e9 / (now - s.at).to_f64() } else { 0.0 }
+    if !idle {
+        let task: [u64; 12] = [0; 12]
+        s.row.threads = if known && Kernel.info(s.row.pid, TASK_FLAVOR, 0, mut task, 96) == 96 { task[10] >> 32 } else { 0 }
+    }
+    s.row.known = known
+    s.row.memory = usage[9]
+    s.row.cpu_ns = cpu_ns
+    s.disk = disk
+    s.at = now
+}
+
+pub fn sample_on_request(asks: std.sync.Channel<bool>, out: std.sync.Channel<Vec<Proc>>, bell: i32) needs { Kernel, std.sys.Clock, std.os.Libc } {
+    let sampler = Sampler.new()
+    loop {
+        let _ = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
+        while asks.try_recv() is .Ok(_) {}
+        let _ = out.try_send(sampler.read())
+        let _ = bell >= 0 && try { std.os.write_raw_all(bell, [0])?; true } catch { std.os.Errno { .. } => false }
+        continue()
+    }
 }

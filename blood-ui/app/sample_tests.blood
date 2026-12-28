@@ -14,3 +14,49 @@ test "the sampler reads this process and measures rates on the second read" {
         assert !second[mine[0]].user.is_empty()
     }
 }
+
+priv fn of_pid(rows: [Proc], pid: i32) -> Proc {
+    for p in rows { if p.pid == pid { return p.clone() } }
+    Proc { pid: 0 }
+}
+
+test "a process that starts another program gets its name" {
+    provide { std.sys.Host, std.os.Libc, Kernel } {
+        let shell = std.sys.command("/bin/sh")
+        for a in ["-c", "echo shell; read go; exec /bin/cat"] { std.sys.arg(mut shell, a) }
+        let child = std.sys.spawn_io(shell, std.sys.SpawnOptions.piped())?
+        defer (move child).abort()
+        let said = std.bytes.Bytes.new()
+        let _ = child.read_stdout_some(mut said)?
+        let sampler = Sampler.new()
+        let _ = sampler.read()
+        let before = of_pid(sampler.read(), child.pid().to_i32())
+        child.write_all(std.bytes.of_str("go\nthis is cat\n"))?
+        let _ = child.read_stdout_some(mut said)?
+        let after = of_pid(sampler.read(), before.pid)
+        assert before.pid > 0 && before.known && before.name != "cat"
+        assert after.known && after.name == "cat" && after.user == before.user
+    }
+}
+
+test "one sample answers every waiting request, rings once and survives a dead bell" {
+    provide { std.sys.Host, std.os.Libc, Kernel } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        let path = dir.join("bell")?
+        let bell = std.sys.Fs.open(path, .Append)?
+        defer std.sys.close_quiet(move bell)
+        for ring in [bell.borrow().raw_fd(), -1, 1_000_000] {
+            let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+            defer (move asks).release()
+            let out: std.sync.Channel<Vec<Proc>> = std.sync.Channel.unbounded()
+            defer (move out).release()
+            for _ in 0..3 { let _ = asks.try_send(true) }
+            asks.close()
+            sample_on_request(asks, out, ring)
+            assert out.try_recv() is .Ok(rows) && rows.len() > 10
+            assert out.len() == 0
+        }
+        assert std.sys.Fs.read(path)?.len() == 1
+    }
+}
