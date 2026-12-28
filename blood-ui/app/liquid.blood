@@ -306,7 +306,7 @@ fragment QuadFOut vessel_fs(
         float wake = min(16.0f, size.y * 0.08f) * stir * (1.0f - dx * dx) * exp(-0.5f * dx * dx);
         float s = held(wake + swell(p.x, size.x, wave, stir, seed, turn), up, below);
         // The far edge of the surface, seen from slightly above.
-        float lip = min(clamp(size.x * 0.014f + 1.8f, 1.0f, 5.0f), min(up, below));
+        float lip = min(clamp(size.x * 0.014f + 1.8f, 1.0f, 5.0f), min(up, below)) * smoothstep(16.0f, 80.0f, small);
         float back = top - lip + held(wake * 0.78f + swell(p.x + 23.0f, size.x, wave * 0.8f, stir * 0.8f, seed + 1.7f, turn), up, below);
         float front = top + s;
         back = min(back, front - 0.4f * lip);
