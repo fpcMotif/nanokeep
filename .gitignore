@@ -3,3 +3,4 @@ zig-out/
 .DS_Store
 zig-pkg/
 node_modules/
+.blood/

@@ -1,0 +1,65 @@
+namespace nanokeep.disk
+
+test "sizes add up when folders arrive before their parent" {
+    let d = example()
+    assert d.bytes(0) == 1000 && d.bytes(1) == 600 && d.bytes(2) == 400 && d.bytes(4) == 100
+    assert d.below(4) == "Code/Target" && d.below(0) == ""
+    assert d.trail(4) == [2u32, 4u32]
+    let c = d.children(0, 0)
+    assert c.len() == 2 && c[0].node == 1 && c[1].node == 2
+}
+
+test "a file with two names counts once" {
+    let d = Tree.new("/x")
+    let b = Batch.new()
+    b.links.push(Link { shared: 9, id: 0, bytes: 50 })
+    b.links.push(Link { shared: 9, id: 0, bytes: 50 })
+    b.listed.push(Listed { id: 0, loose: 0, files: 2, kids_at: 0, links_at: 0, links_end: 2 })
+    d.merge(move b)
+    assert d.bytes(0) == 50 && d.files == 2
+}
+
+test "search ignores case and puts the largest first" {
+    let d = example()
+    let all = d.search("t", 10)
+    assert all.len() == 1 && all[0].node == 4
+    assert d.search("M", 10).len() == 2
+    assert d.search("m", 1)[0].bytes == 600
+    assert d.search("", 10).is_empty() && d.search("nothing", 10).is_empty()
+}
+
+test "cells cover the map in proportion and stay inside it" {
+    let d = example()
+    let cs = cells(d, 0, 800.0, 500.0)
+    let area: f64 = 0.0
+    for c in cs {
+        assert c.rect.x >= 0.0 && c.rect.y >= 0.0 && c.rect.x + c.rect.w <= 800.0 && c.rect.y + c.rect.h <= 500.0
+        if c.depth == 0 { area += (c.rect.w * c.rect.h).to_f64() }
+    }
+    assert area > 0.97 * 400000.0 && area <= 400000.0
+    assert cs[0].node == 1 && (cs[0].rect.w * cs[0].rect.h) / 400000.0 > 0.57
+    let r = cs[0].rect
+    let .Some(at) = hit(cs, r.x + r.w * 0.5, r.y + r.h - 4.0) else { assert false; return }
+    assert cs[cs[at].top.to_u64()].node == 1
+    assert hit(cs, 900.0, 10.0) is .None
+    assert cells(d, 0, 0.0, 0.0).is_empty() && cells(Tree.new("/x"), 0, 100.0, 100.0).is_empty()
+}
+
+test "reading a real folder finds every byte that stat reports" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        std.sys.Fs.make_dir_all("$root/a/b")?
+        std.sys.Fs.write("$root/a/b/big.bin", Vec.filled(2_000_000, 120u8))?
+        std.sys.Fs.write("$root/a/small.txt", Vec.filled(5, 120u8))?
+        let found: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        defer (move found).release()
+        read(root, std.sync.Atomic.new(false), found)
+        let d = Tree.new(root)
+        assert d.take(found, 1_000_000_000)
+        assert d.files == 2 && d.denied == 0
+        assert d.search("big.bin", 5)[0].bytes >= 2_000_000
+        assert d.bytes(0) > d.search("big.bin", 5)[0].bytes
+    }
+}

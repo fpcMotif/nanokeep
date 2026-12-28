@@ -2,6 +2,7 @@ namespace nanokeep.app
 
 const SAMPLE_SECONDS: i64 = 2
 const POLL_MILLIS: i64 = 100
+const DISK_MILLIS: i64 = 50
 
 pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "nanokeep", ui.app.WindowSpec {
@@ -12,7 +13,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
         capacity: 2048,
     })
     sh.every("sample", std.time.seconds(SAMPLE_SECONDS), Msg.Tick)
-    if s.scanning { sh.every("scan", std.time.millis(POLL_MILLIS), Msg.Poll) }
+    if s.scanning || s.reading { sh.every("scan", std.time.millis(if s.reading { DISK_MILLIS } else { POLL_MILLIS }), Msg.Poll) }
 }
 
 priv fn draw_main(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
@@ -37,12 +38,13 @@ priv fn bench_sort(count: u64) -> u8 needs { ui.WindowHost, Kernel, std.sys.Cloc
     0
 }
 
-/// Shows the window until it closes. `asks` starts a scan and `found` brings its results.
+/// Shows the window until it closes. `asks` and `disk_asks` start a worker, `found` and `disk_found` bring its results.
 /// `posed` is for pictures: the scan is already in `found`, and the page stays put while
 /// Blood's own picture script presses Tab and Space.
-priv fn window(page: Page, posed: bool, asks: std.sync.Channel<bool>, found: std.sync.Channel<nanokeep.Found>) -> u8 needs { ui.WindowHost, Kernel, std.sys.Clock } {
+priv fn window(page: Page, posed: bool, home: str, asks: std.sync.Channel<bool>, found: std.sync.Channel<nanokeep.Found>, disk_asks: std.sync.Channel<str>, disk_found: std.sync.Channel<nanokeep.disk.News>) -> u8 needs { ui.WindowHost, Kernel, std.sys.Clock } {
     let sampler = Sampler.new()
-    let s = State { me: Kernel.uid(), page, ask: !posed }
+    let s = State { me: Kernel.uid(), page, ask: !posed, home: home.clone() }
+    if posed && page == .Disk { s.start_disk() }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     while r.next(mut s, shell, draw_main, update) {
@@ -60,6 +62,12 @@ priv fn window(page: Page, posed: bool, asks: std.sync.Channel<bool>, found: std
             changed = true
         }
         while found.try_recv() is .Ok(one) { if s.take(move one) { changed = true } }
+        if s.page == .Disk && s.ask_disk && !s.reading {
+            s.start_disk()
+            let _ = disk_asks.try_send(s.home.clone())
+            changed = true
+        }
+        if s.take_disk(disk_found) { changed = true }
         if s.due {
             s.due = false
             s.rows = sampler.read()
@@ -72,7 +80,7 @@ priv fn window(page: Page, posed: bool, asks: std.sync.Channel<bool>, found: std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Kernel, ui.WindowHost, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Kernel, nanokeep.disk.Folder, ui.WindowHost, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() == 2 && args[0] == "--bench-sort" {
             let count = std.num.parse_u64(args[1]) catch {
@@ -82,23 +90,35 @@ pub fn main() -> u8 {
             return bench_sort(count)
         }
         if args.len() == 1 && args[0] == "--print-cleanup" { return print_cleanup() }
-        let page: Page = if args.len() >= 1 && args[0] == "--cleanup" { .Cleanup } else { .Processes }
-        let known = args.is_empty() || args[0] == "--cleanup" || args[0] == "--headless-render"
+        if args.len() == 2 && args[0] == "--print-disk" { return print_disk(args[1]) }
+        let page: Page = if args.len() >= 1 && args[0] == "--cleanup" { .Cleanup } else if args.len() >= 1 && args[0] == "--disk" { .Disk } else { .Processes }
+        let known = args.is_empty() || args[0] == "--cleanup" || args[0] == "--disk" || args[0] == "--headless-render"
         if !known { return usage() }
         let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
         defer (move asks).release()
         let found: std.sync.Channel<nanokeep.Found> = std.sync.Channel.unbounded()
         defer (move found).release()
+        let disk_asks: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer (move disk_asks).release()
+        let disk_found: std.sync.Channel<nanokeep.disk.News> = std.sync.Channel.unbounded()
+        defer (move disk_found).release()
+        let stop = std.sync.Atomic.new(false)
         let from = nanokeep.start()
+        let home = nanokeep.tidy(from.home)
         let posed = args.contains("--headless-render")
         if posed && page == .Cleanup { nanokeep.feed(from, found) }
+        if posed && page == .Disk { nanokeep.disk.read(home, stop, disk_found) }
         let code: u8 = 0
         scope {
             let worker = fork { nanokeep.feed_on_request(from, asks, found) }
-            code = window(page, posed, asks, found)
+            let reader = fork { nanokeep.disk.read_on_request(disk_asks, stop, disk_found) }
+            code = window(page, posed, home, asks, found, disk_asks, disk_found)
+            stop.store(true, .Release)
             asks.close()
             found.close()
+            disk_asks.close()
             worker.join_ok()
+            reader.join_ok()
         }
         code
     }
@@ -116,7 +136,27 @@ priv fn print_cleanup() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, st
     0
 }
 
+/// Reads one folder and prints its total and what is directly in it, largest first.
+priv fn print_disk(root: str) -> u8 needs { std.os.Libc, std.sys.Stdio, nanokeep.disk.Folder, std.tasks.Tasks } {
+    let found: std.sync.Channel<nanokeep.disk.News> = std.sync.Channel.unbounded()
+    defer (move found).release()
+    let start = std.perf.now_ns()
+    nanokeep.disk.read(root, std.sync.Atomic.new(false), found)
+    let tree = nanokeep.disk.Tree.new(root)
+    while !tree.take(found, 1_000_000_000) {}
+    let ms = (std.perf.now_ns() - start) / 1_000_000
+    let (w, h) = map_size(WIDTH, HEIGHT)
+    let before = std.perf.now_ns()
+    let drawn = nanokeep.disk.cells(tree, 0, w, h).len()
+    let us = (std.perf.now_ns() - before) / 1000
+    let out = "${tree.bytes(0) / 1024}\t.\n"
+    for p in tree.children(0, 1) { out.push("${p.bytes / 1024}\t${nanokeep.printable(tree.name(p.node))}\n") }
+    out.push("${nanokeep.counted(tree.files, "file", "files")}, ${tree.denied} denied, ${tree.skipped} skipped, read in $ms ms, map of $drawn cells in $us us\n")
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: nanokeep [--cleanup | --print-cleanup | --bench-sort COUNT]")
+    std.sys.Stdio.eprintln("usage: nanokeep [--cleanup | --disk | --print-cleanup | --print-disk FOLDER | --bench-sort COUNT]")
     2
 }

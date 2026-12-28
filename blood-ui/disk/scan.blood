@@ -1,0 +1,321 @@
+/// Reads a folder. Workers list folders and send what they found in batches; whoever owns the
+/// `Tree` merges the batches, so the map can be drawn while it grows. Adapted from leech.
+namespace nanokeep.disk
+
+/// Files from this size on get a node of their own. Smaller ones only count towards their folder.
+priv const BIG_FILE: u64 = 1_000_000
+/// More threads than this wait for each other in the file system instead of reading.
+priv const MAX_WORKERS: u64 = 8
+priv const CHUNK: u64 = 256 * 1024
+/// The contents are in the cloud. To list the folder would download it.
+priv const DATALESS: u32 = 0x4000_0000
+/// Linux `statx` marks the root of a mount, even one on the same device.
+priv const MOUNT_ROOT: u64 = 0x2000
+
+/// What `getattrlistbulk(2)` must return for every entry of a folder, as bits of `<sys/attr.h>`.
+@repr(C) @derive(Copy) priv struct Want {
+    groups: u16 = 5
+    reserved: u16 = 0
+    /// Returned attributes, error, name, device, object type, modification time, flags and inode.
+    common: u32 = 0xA204_040B
+    volume: u32 = 0
+    /// Mount status.
+    dir: u32 = 0x4
+    /// Link count and allocated size.
+    file: u32 = 0x5
+    /// Clone ID and the number of clones.
+    more: u32 = 0x1100
+}
+
+/// Do not follow links, and allow the attributes in `Want.more`.
+priv const OPTIONS: u64 = 0x21
+
+/// Lists a folder with sizes and times, hundreds of entries per call.
+pub shareable extern service Folder {
+    @target(os: "macos") priv fn read_some(fd: i32, mut want: Want, mut out: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
+}
+
+/// One entry of a folder. Its name is `raw[name_at..name_end]`.
+priv struct Entry {
+    end: u64
+    name_at: u64 = 0
+    name_end: u64 = 0
+    failed: bool = false
+    regular: bool = false
+    dir: bool = false
+    /// Something else is mounted here.
+    mounted: bool = false
+    flags: u32 = 0
+    device: u64 = 0
+    ino: u64 = 0
+    links: u32 = 1
+    clone_id: u64 = 0
+    clones: u32 = 0
+    bytes: u64 = 0
+    modified: u32 = 0
+    nanos: u32 = 0
+}
+
+/// Another disk, or contents that listing would download.
+priv fn skip_entry(e: Entry) -> bool { e.mounted || (e.flags & DATALESS) != 0 }
+
+/// Decodes the entry at `at`: its length, five words that say which attributes follow, then those
+/// attributes in the order of their bits.
+priv fn entry_at(raw: [u8], at: u64) -> Entry {
+    let e = Entry { end: at + std.bytes.load_u32_le(raw, at).to_u64() }
+    let common = std.bytes.load_u32_le(raw, at + 4)
+    let dir = std.bytes.load_u32_le(raw, at + 12)
+    let file = std.bytes.load_u32_le(raw, at + 16)
+    let more = std.bytes.load_u32_le(raw, at + 20)
+    let q = at + 24
+    if (common & 0x2000_0000) != 0 { e.failed = std.bytes.load_u32_le(raw, q) != 0; q += 4 }
+    if (common & 0x8) == 0 { e.failed = true }
+    if (common & 0x1) != 0 {
+        e.name_at = q + std.bytes.load_u32_le(raw, q).to_u64()
+        // The length counts the NUL at the end.
+        e.name_end = e.name_at + std.bytes.load_u32_le(raw, q + 4).to_u64().saturating_sub(1)
+        q += 8
+    }
+    if (common & 0x2) != 0 { e.device = std.bytes.load_u32_le(raw, q).to_u64(); q += 4 }
+    if (common & 0x8) != 0 { let kind = std.bytes.load_u32_le(raw, q); e.regular = kind == 1; e.dir = kind == 2; q += 4 }
+    if (common & 0x400) != 0 {
+        e.modified = seconds(std.bytes.load_u64_le(raw, q).to_i64())
+        e.nanos = std.bytes.load_u32_le(raw, q + 8)
+        q += 16
+    }
+    if (common & 0x4_0000) != 0 { e.flags = std.bytes.load_u32_le(raw, q); q += 4 }
+    if (common & 0x200_0000) != 0 { e.ino = std.bytes.load_u64_le(raw, q); q += 8 }
+    if (dir & 0x4) != 0 { e.mounted = std.bytes.load_u32_le(raw, q) != 0; q += 4 }
+    if (file & 0x1) != 0 { e.links = std.bytes.load_u32_le(raw, q); q += 4 }
+    if (file & 0x4) != 0 { e.bytes = std.num.max(std.bytes.load_u64_le(raw, q).to_i64(), 0).to_u64(); q += 8 }
+    if (more & 0x100) != 0 { e.clone_id = std.bytes.load_u64_le(raw, q); q += 8 }
+    if (more & 0x1000) != 0 { e.clones = std.bytes.load_u32_le(raw, q) }
+    e
+}
+
+pub const NONE: u32 = 0xFFFF_FFFF
+
+/// A folder to list.
+priv struct Work { id: u32, path: std.bytes.Bytes }
+
+/// One listed folder. Its own entries are `kids[kids_at..kids_end]` and `links[links_at..links_end]`.
+@derive(Copy) priv struct Listed {
+    id: u32
+    /// Bytes of the small files directly in the folder.
+    loose: u64
+    files: u32
+    kids_at: u32
+    kids_end: u32 = 0
+    links_at: u32
+    links_end: u32 = 0
+    denied: bool = false
+    skipped: bool = false
+}
+
+/// A subfolder, or a file large enough for a node.
+@derive(Copy) priv struct Kid { id: u32, name_at: u32, name_len: u16, dir: bool, bytes: u64 }
+
+/// A file with several names, or one of several clones that share their blocks. The space exists
+/// once, so only the first one found counts.
+@derive(Copy) priv struct Link { shared: u64, id: u32, bytes: u64 }
+
+pub struct Batch { listed: Vec<Listed>, kids: Vec<Kid>, links: Vec<Link>, names: std.bytes.Bytes }
+
+fn Batch.new() -> Batch { Batch { listed: [], kids: [], links: [], names: std.bytes.Bytes.new() } }
+
+/// What a reader sends: parts of the tree, then `Done`.
+pub enum News {
+    Part(Batch)
+    Done
+}
+
+struct Scan {
+    todo: std.sync.Channel<Work>
+    /// Folders that are known but not listed yet. The scan is over at zero.
+    open: std.sync.Atomic<u64>
+    next_id: std.sync.Atomic<u32>
+    idle: std.sync.Atomic<u32>
+}
+
+/// Lists everything below `root` into `found` and returns once `Done` is in there too.
+/// Setting `stop` ends it early.
+pub fn read(root: str, stop: std.sync.Atomic<bool>, found: std.sync.Channel<News>) needs { std.tasks.Tasks, std.os.Libc, Folder } {
+    let s = Scan { todo: std.sync.Channel.unbounded<Work>(), open: std.sync.Atomic.new(1u64), next_id: std.sync.Atomic.new(1u32), idle: std.sync.Atomic.new(0u32) }
+    let path = std.bytes.Bytes.with_capacity(root.len())
+    path.push_str(root)
+    let _ = s.todo.send(Work { id: 0, path })
+    let n = std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS)
+    std.tasks.parallel_for(n, |_: u64| -> () { list_all(s, stop, found) })
+    let _ = found.try_send(.Done)
+    let Scan { todo, .. } = move s
+    (move todo).release()
+}
+
+/// Reads each folder that arrives in `asks`, until it closes.
+pub fn read_on_request(asks: std.sync.Channel<str>, stop: std.sync.Atomic<bool>, found: std.sync.Channel<News>) needs { std.tasks.Tasks, std.os.Libc, Folder } {
+    loop {
+        let root = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
+        read(root, stop, found)
+        continue()
+    }
+}
+
+priv fn list_all(s: Scan, stop: std.sync.Atomic<bool>, found: std.sync.Channel<News>) needs { std.os.Libc, Folder } {
+    let mine: Vec<Work> = []
+    let buf = std.bytes.Bytes.zeroed(CHUNK)
+    let out = Batch.new()
+    let sent = std.perf.now_ns()
+    loop {
+        if mine.is_empty() {
+            // Nobody may wait for this batch while this worker sleeps.
+            send(found, mut out)
+            let _ = s.idle.fetch_add(1, .AcqRel)
+            let got = try { s.todo.recv()? } catch { std.sync.ChannelClosed {} => return }
+            let _ = s.idle.fetch_sub(1, .AcqRel)
+            mine.push(move got)
+        }
+        let job = try { mine.pop()? } catch { NotFound {} => continue() }
+        let known = mine.len()
+        if !stop.load(.Acquire) { s.list(job, mut buf, mut mine, mut out) }
+        let added = mine.len() - known
+        let now = std.perf.now_ns()
+        if out.listed.len() >= 512 || now - sent > 30_000_000 { send(found, mut out); sent = now }
+        // Count the new folders before this one is done, so the count cannot reach zero early.
+        if added > 0 { let _ = s.open.fetch_add(added, .AcqRel) }
+        if s.open.fetch_sub(1, .AcqRel) == 1 { send(found, mut out); s.todo.close() }
+        // Give the older half away, which has the larger subtrees, when somebody has nothing to do.
+        if mine.len() > 1 && s.idle.load(.Acquire) > 0 {
+            let half = mine.len() / 2
+            let given: u64 = 0
+            let keep: Vec<Work> = []
+            for w in move mine { if given < half { let _ = s.todo.send(move w); given += 1 } else { keep.push(move w) } }
+            mine = move keep
+        }
+        continue()
+    }
+}
+
+priv fn send(found: std.sync.Channel<News>, mut out: Batch) {
+    if out.listed.is_empty() { return }
+    let full = std.mem.replace(mut out, Batch.new())
+    let _ = found.try_send(.Part(move full))
+}
+
+/// Lists one folder into `out` and puts its subfolders on `mine`.
+priv fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
+    let me = Listed { id: job.id, loose: 0, files: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
+    s.list_unix(job, mut buf, mut me, mut mine, mut out)
+    me.kids_end = out.kids.len().to_u32()
+    me.links_end = out.links.len().to_u32()
+    out.listed.push(me)
+}
+
+priv fn Scan.list_unix(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
+    try {
+        let dir = std.os.DirFd.open_path_bytes(job.path.view_of(), false)?
+        defer std.os.DirFd.close_quiet(move dir)
+        if std.os.target_os() == 1 {
+            loop {
+                let want = Want {}
+                let n = { let into: [u8] = buf.slice_mut(0, CHUNK); Folder.read_some(dir.raw_fd(), mut want, mut into, OPTIONS)? }
+                if n <= 0 { break }
+                let raw: [u8] = buf.view_of()
+                let at: u64 = 0
+                for _ in 0..n.to_u64() {
+                    let e = entry_at(raw, at)
+                    at = e.end
+                    if e.failed || e.name_end == e.name_at { me.denied = true; continue }
+                    s.add_entry(job, e, raw[e.name_at..e.name_end], mut mine, mut out, mut me)
+                }
+            }
+        } else if std.os.linux() {
+            s.list_linux(job, dir, mut buf, mut mine, mut out, mut me)?
+        } else {
+            me.denied = true
+        }
+    } catch { std.os.Errno { .. } => me.denied = true }
+}
+
+priv fn Scan.list_linux(s: Scan, job: Work, dir: std.os.DirFd, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch, mut me: Listed) needs { std.os.Libc } fails { std.os.Errno } {
+    let dev = std.sys.stat_dev(dir.borrow().fstat()?)
+    let cur = std.os.DirCursor.new()
+    loop {
+        let .Some(raw) = cur.next(dir, mut buf, CHUNK)? else { break }
+        let e = try { linux_entry(dir, dev, buf, raw)? } catch {
+            std.os.Errno { code } => {
+                // A name can disappear between reading the directory and statting it.
+                if code != std.os.ENOENT { me.denied = true }
+                continue
+            }
+        }
+        if e.mounted { me.skipped = true; continue }
+        s.add_entry(job, e, buf.view_range(raw.name_off, raw.name_off + raw.name_len), mut mine, mut out, mut me)
+    }
+}
+
+/// `STATX_ATTR_MOUNT_ROOT` also catches same-device bind mounts. Older kernels still let us
+/// reject a change of device. `statx` and `fstatat` both report allocated blocks in 512-byte units.
+priv fn linux_entry(dir: std.os.DirFd, dev: u64, buf: std.bytes.Bytes, raw: std.os.RawDirent) -> Entry needs { std.os.Libc } fails { std.os.Errno } {
+    let st = std.os.zero_statx()
+    let ok = try {
+        dir.statx_in(buf, raw.name_off, raw.name_len, std.os.AT_SYMLINK_NOFOLLOW | std.os.AT_STATX_DONT_SYNC, std.os.STATX_LITE_MTIME, mut st)?
+        true
+    } catch {
+        std.os.Errno { code } => {
+            if code != std.os.ENOSYS && code != std.os.EPERM { fail std.os.Errno { code } }
+            false
+        }
+    }
+    if ok {
+        let kind = st.mode & 0xF000
+        return Entry {
+            end: 0, regular: kind == 0x8000, dir: kind == 0x4000
+            mounted: st.dev() != dev || (st.attributes & MOUNT_ROOT) != 0
+            device: st.dev(), nanos: st.mtime_nsec, ino: st.ino, links: st.nlink, bytes: st.blocks * 512, modified: seconds(st.mtime_sec)
+        }
+    }
+    let fallback = std.sys.zero_stat()
+    dir.fstatat_in(buf, raw.name_off, raw.name_len, mut fallback, std.os.AT_SYMLINK_NOFOLLOW)?
+    let kind = std.sys.stat_mode(fallback) & 0xF000
+    Entry {
+        end: 0, regular: kind == 0x8000, dir: kind == 0x4000, mounted: std.sys.stat_dev(fallback) != dev
+        device: std.sys.stat_dev(fallback), nanos: std.sys.stat_mtime(fallback).nsec.to_u32()
+        ino: std.sys.stat_ino(fallback), links: std.num.min(std.sys.stat_nlink(fallback), 0xFFFF_FFFF).to_u32()
+        bytes: std.num.max(std.sys.stat_blocks(fallback), 0).to_u64() * 512, modified: seconds(std.sys.stat_mtime(fallback).sec)
+    }
+}
+
+priv fn seconds(time: i64) -> u32 { std.num.clamp(time, 0, 0xFFFF_FFFF).to_u32() }
+
+priv fn Scan.add_entry(s: Scan, job: Work, e: Entry, name: [u8], mut mine: Vec<Work>, mut out: Batch, mut me: Listed) {
+    if skip_entry(e) {
+        me.skipped = true
+        if e.dir { return }
+    }
+    if e.dir {
+        let id = s.next_id.fetch_add(1, .Relaxed)
+        out.add_kid(id, name, true, 0)
+        let path = std.bytes.Bytes.with_capacity(job.path.len() + name.len + 1)
+        path.push_bytes(job.path.view_of())
+        if path.byte(path.len() - 1) != '/' { path.push_byte('/') }
+        path.push_bytes(name)
+        mine.push(Work { id, path })
+        return
+    }
+    me.files += 1
+    let shared = e.links > 1 || e.clones > 1
+    let id = job.id
+    if e.bytes >= BIG_FILE {
+        id = s.next_id.fetch_add(1, .Relaxed)
+        out.add_kid(id, name, false, if shared { 0 } else { e.bytes })
+    } else if !shared { me.loose += e.bytes }
+    // On APFS, inodes and clone IDs come from the same counter of the volume. A file's first
+    // clone ID is its inode, so the two never name different files.
+    if shared && e.bytes > 0 { out.links.push(Link { shared: if e.clones > 1 { e.clone_id } else { e.ino }, id, bytes: e.bytes }) }
+}
+
+fn Batch.add_kid(mut b: Batch, id: u32, name: [u8], dir: bool, bytes: u64) {
+    let name_at = b.names.len().to_u32()
+    b.names.push_bytes(name)
+    b.kids.push(Kid { id, name_at, name_len: name.len.to_u16(), dir, bytes })
+}

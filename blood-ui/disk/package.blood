@@ -1,0 +1,8 @@
+/// Reads a folder and lays out its size map. Adapted from leech a3a61fa
+/// (https://github.com/cyriltovena/leech), MIT, see LICENSE. It only reads.
+Package {
+    name: "nanokeep.disk"
+    version: "0.1.0"
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
+    ffi: Ffi { symbols: ["getattrlistbulk"] }
+}

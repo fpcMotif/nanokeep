@@ -1,0 +1,172 @@
+/// The tree of a folder with its sizes, complete or still growing. Adapted from leech.
+namespace nanokeep.disk
+
+@derive(Copy) struct Node {
+    /// Bytes in and below the node.
+    bytes: u64 = 0
+    parent: u32 = 0
+    first: u32 = NONE
+    next: u32 = NONE
+    name_at: u32 = 0
+    name_len: u16 = 0
+    dir: bool = false
+    /// False until the folder that holds it has arrived.
+    known: bool = false
+}
+
+pub struct Tree {
+    pub root: str
+    nodes: Vec<Node>
+    names: std.bytes.Bytes
+    /// Folders that arrived before their parent.
+    late: Vec<Batch> = []
+    /// Files with several names or clones that already count.
+    counted: Set<u64> = Set.new()
+    pub files: u64 = 0
+    /// Folders macOS did not let us read.
+    pub denied: u64 = 0
+    /// Folders left out: other disks, and contents that are only in the cloud.
+    pub skipped: u64 = 0
+}
+
+pub fn Tree.new(root: str) -> Tree {
+    Tree { root: root.clone(), nodes: [Node { dir: true, known: true }], names: std.bytes.Bytes.new() }
+}
+
+/// Merges what the reader found so far, for at most `budget_ns`. True once `Done` arrived.
+pub fn Tree.take(mut d: Tree, found: std.sync.Channel<News>, budget_ns: u64) -> bool {
+    let start = std.perf.now_ns()
+    while found.try_recv() is .Ok(news) {
+        match move news {
+            .Part(batch) => d.merge(move batch)
+            .Done => {
+                d.late = []
+                d.counted = Set.new()
+                return true
+            }
+        }
+        if std.perf.now_ns() - start > budget_ns { return false }
+    }
+    false
+}
+
+/// Adds one batch to the tree and to every total above it.
+fn Tree.merge(mut d: Tree, move b: Batch) {
+    d.late.push(move b)
+    // A folder can arrive before its parent. It then waits for a later batch.
+    let left = d.late.len()
+    loop {
+        let again = std.mem.replace(mut d.late, [])
+        for o in move again {
+            let rest: Vec<Listed> = []
+            for l in o.listed { if !d.add_folder(o, l) { rest.push(l) } }
+            if !rest.is_empty() { d.late.push(Batch { listed: move rest, ..move o }) }
+        }
+        if d.late.is_empty() || d.late.len() == left { return }
+        left = d.late.len()
+        continue()
+    }
+}
+
+/// False when the folder's parent has not arrived yet.
+priv fn Tree.add_folder(mut d: Tree, b: Batch, l: Listed) -> bool {
+    let i = l.id.to_u64()
+    if i >= d.nodes.len() || !d.nodes[i].known { return false }
+    d.files += l.files.to_u64()
+    if l.denied { d.denied += 1 }
+    if l.skipped { d.skipped += 1 }
+    let sum = l.loose
+    for k in l.kids_at.to_u64()..l.kids_end.to_u64() {
+        let kid = b.kids[k]
+        let at = d.names.len().to_u32()
+        d.names.push_bytes(b.names.view_range(kid.name_at.to_u64(), kid.name_at.to_u64() + kid.name_len.to_u64()))
+        let c = kid.id.to_u64()
+        while d.nodes.len() <= c { d.nodes.push(Node {}) }
+        d.nodes[c] = Node { bytes: kid.bytes, parent: l.id, next: d.nodes[i].first, name_at: at, name_len: kid.name_len, dir: kid.dir, known: true }
+        d.nodes[i].first = kid.id
+        sum += kid.bytes
+    }
+    d.add_bytes(l.id, sum)
+    for k in l.links_at.to_u64()..l.links_end.to_u64() {
+        let one = b.links[k]
+        if d.counted.insert(one.shared) { d.add_bytes(one.id, one.bytes) }
+    }
+    true
+}
+
+/// Counts bytes for a node and everything around it.
+priv fn Tree.add_bytes(mut d: Tree, node: u32, bytes: u64) {
+    if bytes == 0 { return }
+    let i = node.to_u64()
+    loop {
+        d.nodes[i].bytes += bytes
+        if i == 0 { break }
+        i = d.nodes[i].parent.to_u64()
+        continue()
+    }
+}
+
+pub fn Tree.bytes(d: Tree, node: u32) -> u64 { d.nodes[node.to_u64()].bytes }
+pub fn Tree.parent(d: Tree, node: u32) -> u32 { d.nodes[node.to_u64()].parent }
+pub fn Tree.is_dir(d: Tree, node: u32) -> bool { d.nodes[node.to_u64()].dir }
+
+priv fn Tree.raw_name(d: Tree, node: u32) -> [u8] {
+    let n = d.nodes[node.to_u64()]
+    d.names.view_range(n.name_at.to_u64(), n.name_at.to_u64() + n.name_len.to_u64())
+}
+
+/// Empty for the root.
+pub fn Tree.name(d: Tree, node: u32) -> str { std.text.from_utf8_lossy(d.raw_name(node)) }
+
+/// The path below the root, without a leading slash.
+pub fn Tree.below(d: Tree, node: u32) -> str {
+    let out = ""
+    let at = node
+    while at != 0 {
+        out = if out.is_empty() { d.name(at) } else { "${d.name(at)}/$out" }
+        at = d.parent(at)
+    }
+    out
+}
+
+/// The folders from just under the root down to `node`.
+pub fn Tree.trail(d: Tree, node: u32) -> Vec<u32> {
+    let up: Vec<u32> = []
+    let at = node
+    while at != 0 { up.push(at); at = d.parent(at) }
+    let out: Vec<u32> = []
+    for i in 0..up.len() { out.push(up[up.len() - 1 - i]) }
+    out
+}
+
+priv fn fold(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+/// True when `name` holds `want`, which must already be in lower case. Only A to Z are folded.
+priv fn holds(name: [u8], want: [u8]) -> bool {
+    if want.len > name.len { return false }
+    for i in 0..name.len - want.len + 1 {
+        let same = for j in 0..want.len { if fold(name[i + j]) != want[j] { break false } } else { true }
+        if same { return true }
+    }
+    false
+}
+
+/// The `most` largest folders and files whose own name holds `query`.
+pub fn Tree.search(d: Tree, query: str, most: u64) -> Vec<Part> {
+    let want = std.bytes.Bytes.new()
+    for i in 0..query.len() { want.push_byte(fold(query.byte(i))) }
+    let out: Vec<Part> = []
+    if want.len() == 0 || most == 0 { return out }
+    let least: u64 = 0
+    for i in 1..d.nodes.len() {
+        let n = d.nodes[i]
+        if !n.known || n.bytes <= least { continue }
+        if !holds(d.raw_name(i.to_u32()), want.view_of()) { continue }
+        out.push(Part { node: i.to_u32(), bytes: n.bytes })
+        let at = out.len() - 1
+        while at > 0 && out[at - 1].bytes < out[at].bytes { out.swap(at - 1, at); at -= 1 }
+        if out.len() > most { out.truncate(most) }
+        if out.len() == most { least = out[most - 1].bytes }
+    }
+    out
+}

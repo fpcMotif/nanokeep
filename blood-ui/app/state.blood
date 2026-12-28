@@ -1,6 +1,10 @@
 namespace nanokeep.app
 
-@derive(Copy, Eq) pub enum Page { Processes, Cleanup }
+/// Rows in the list beside the map.
+pub const LISTED: u64 = 40
+const DISK_BUDGET_NS: u64 = 20_000_000
+
+@derive(Copy, Eq) pub enum Page { Processes, Cleanup, Disk }
 
 pub enum Msg {
     Tick
@@ -14,6 +18,12 @@ pub enum Msg {
     Choose { at: u64 }
     Open { at: u64 }
     Rescan
+    /// Shows a folder of the disk, or marks a file.
+    Look { node: u32 }
+    Up
+    Over { node: Option<u32> }
+    Find { text: str }
+    ReadDisk
 }
 
 pub struct State {
@@ -35,6 +45,17 @@ pub struct State {
     pub ask: bool = true
     pub open: Option<u64> = .None
     pub problem: str = ""
+    pub home: str = ""
+    pub tree: nanokeep.disk.Tree = nanokeep.disk.Tree.new("")
+    pub reading: bool = false
+    /// The disk reader should start.
+    pub ask_disk: bool = true
+    /// The folder that fills the map.
+    pub focus: u32 = 0
+    pub marked: Option<u32> = .None
+    pub over: Option<u32> = .None
+    pub find: str = ""
+    pub hits: Vec<nanokeep.disk.Part> = []
 }
 
 priv fn shows() -> Vec<Show> { [.All, .Apps, .Mine, .System] }
@@ -106,5 +127,47 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.problem = ""
             s.ask = true
         }
+        .Look { node } => {
+            s.over = .None
+            if s.tree.is_dir(node) {
+                s.focus = node
+                s.marked = .None
+                s.find = ""
+                s.hits = []
+            } else {
+                s.focus = s.tree.parent(node)
+                s.marked = .Some(node)
+            }
+        }
+        .Up => {
+            s.over = .None
+            if s.marked.is_some() { s.marked = .None } else { s.focus = s.tree.parent(s.focus) }
+        }
+        .Over { node } => { s.over = node }
+        .Find { text } => {
+            s.find = move text
+            s.hits = s.tree.search(s.find, LISTED)
+        }
+        .ReadDisk => { if !s.reading { s.ask_disk = true } }
     }
+}
+
+/// Empties the disk page for a new read.
+pub fn State.start_disk(mut s: State) {
+    s.tree = nanokeep.disk.Tree.new(s.home)
+    s.ask_disk = false
+    s.reading = true
+    s.focus = 0
+    s.marked = .None
+    s.over = .None
+    s.find = ""
+    s.hits = []
+}
+
+/// Merges what the disk reader found. True when the screen has to be drawn again.
+pub fn State.take_disk(mut s: State, found: std.sync.Channel<nanokeep.disk.News>) -> bool {
+    if !s.reading || found.len() == 0 { return false }
+    if s.tree.take(found, DISK_BUDGET_NS) { s.reading = false }
+    if !s.find.is_empty() { s.hits = s.tree.search(s.find, LISTED) }
+    s.page == .Disk
 }

@@ -27,11 +27,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, style: side, pad: ui.Insets { left: 10.0, top: 44.0, right: 10.0, bottom: 10.0 } }) { mut v =>
             tab(mut v, "processes", "Processes", s.page == .Processes, .Processes)
             tab(mut v, "cleanup", "Cleanup", s.page == .Cleanup, .Cleanup)
+            tab(mut v, "disk", "Disk", s.page == .Disk, .Disk)
         }
         v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0, top: TITLE_BAR, right: 16.0, bottom: FOOT }, gap: GAP }) { mut v =>
             match s.page {
                 .Processes => processes(s, mut v)
                 .Cleanup => cleanup(s, mut v)
+                .Disk => disk(s, mut v)
             }
         }
     }

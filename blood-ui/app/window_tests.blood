@@ -118,3 +118,62 @@ test "the sidebar changes pages and a scan is not asked for twice" {
     update(mut s, .Rescan, mut cmds)
     assert s.ask
 }
+
+/// The Disk page once the example tree has been read.
+priv fn with_disk() -> State {
+    let s = State { page: .Disk, home: "/Users/me" }
+    s.start_disk()
+    s.tree = nanokeep.disk.example()
+    s.reading = false
+    s
+}
+
+test "the disk map opens a folder where it is clicked and Up goes back" {
+    let s = with_disk()
+    let sh = ui.FakeShell {}
+    let w = open(s, mut sh)
+    let map = ui.key("window").child("page").child("body").child("map")
+    let .Some(r) = w.rect_of(map) else { assert false; return }
+    let (mw, mh) = map_size(WIDTH, HEIGHT)
+    assert r.w == mw && r.h == mh
+    let c = nanokeep.disk.cells(s.tree, 0, mw, mh)[0]
+    let name = s.tree.name(c.node)
+    assert name == "Movies"
+    w.input_with(mut s, .Down { x: r.x + c.rect.x + 9.0, y: r.y + c.rect.y + c.rect.h - 9.0 }, draw, on)
+    w.input_with(mut s, .Up { x: r.x + c.rect.x + 9.0, y: r.y + c.rect.y + c.rect.h - 9.0 }, draw, on)
+    assert s.focus == c.node
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, .Up, mut cmds)
+    assert s.focus == 0
+    update(mut s, .Up, mut cmds)
+    assert s.focus == 0
+}
+
+test "choosing a file shows its folder and marks it" {
+    let s = with_disk()
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, .Find { text: "FILM" }, mut cmds)
+    assert s.hits.len() == 1
+    let sh = ui.FakeShell {}
+    let w = open(s, mut sh)
+    let film = s.hits[0].node
+    update(mut s, .Look { node: film }, mut cmds)
+    assert s.marked == .Some(film) && s.focus == s.tree.parent(film)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    update(mut s, .Up, mut cmds)
+    assert s.marked is .None && s.focus == s.tree.parent(film)
+    update(mut s, .Look { node: 0 }, mut cmds)
+    assert s.focus == 0 && s.find.is_empty() && s.hits.is_empty()
+}
+
+test "the disk is read once until it is asked for again" {
+    let s = State { page: .Disk, home: "/Users/me" }
+    assert s.ask_disk
+    s.start_disk()
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, .ReadDisk, mut cmds)
+    assert !s.ask_disk
+    s.reading = false
+    update(mut s, .ReadDisk, mut cmds)
+    assert s.ask_disk
+}

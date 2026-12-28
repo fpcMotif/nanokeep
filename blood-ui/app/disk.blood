@@ -1,0 +1,151 @@
+/// The Disk page: a map of what fills a folder, and a list of the largest things in it.
+namespace nanokeep.app
+
+const LIST_W: f32 = 268.0
+const CRUMBS: f32 = 24.0
+/// How many folders of the path are shown before the front is cut.
+priv const TRAIL: u64 = 5
+
+/// The size of the map in a window this large.
+pub fn map_size(w: f32, h: f32) -> (f32, f32) {
+    (std.num.max(w - SIDEBAR - 32.0 - LIST_W - 12.0, 0.0), std.num.max(h - TITLE_BAR - FOOT - HEAD - CRUMBS - 2.0 * GAP, 0.0))
+}
+
+priv fn shorten(mut v: ui.View<Msg>, text: str, w: f32, font: ui.Font) -> str {
+    let full = v.measure_text(text, font)
+    if full <= w { return text.clone() }
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    let room = (count.to_f32() * w / full).to_u64()
+    if room < 4 { "" } else { ui.tokens.fit(text, room - 1, .Middle) }
+}
+
+pub fn disk_name(s: State, node: u32) -> str {
+    if node == nanokeep.disk.REST { return "Smaller" }
+    if node == 0 { "Home" } else { nanokeep.printable(s.tree.name(node)) }
+}
+
+priv fn note(s: State) -> str {
+    let out = if s.reading { "Reading. This only looks, nothing is changed. " } else { "" }
+    out.push("${nanokeep.human(s.tree.bytes(0))} in ${nanokeep.counted(s.tree.files, "file", "files")}")
+    if s.tree.denied > 0 { out.push(" · no access to ${nanokeep.counted(s.tree.denied, "folder", "folders")}") }
+    if s.tree.skipped > 0 { out.push(" · other disks and cloud-only files left out") }
+    out
+}
+
+priv fn disk(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Up)
+    v.row("bar", ui.Box { h: .Fixed { pt: HEAD }, align: .Center, gap: 12.0 }) { mut v =>
+        heading(mut v, "Disk", note(s))
+        v.field("search", "Search files and folders", s.find, ui.FieldSpec { w: .Fixed { pt: 200.0 } }) { move text => Msg.Find { text: move text } }
+        let st = v.style(ui.Style { bg: .Some(card_bg()), hover_bg: .Some(hover_bg()), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0), ..words(12.0, ui.FACE_MEDIUM, if s.reading { muted() } else { ink() }) })
+        v.button_box("read", if s.reading { "Reading…" } else { "Read again" }, .Fixed { pt: 96.0 }, .Fixed { pt: 28.0 }, st, Msg.ReadDisk)
+    }
+    crumbs(s, mut v)
+    let (w, h) = map_size(v.width(), v.height())
+    v.row("body", ui.Box { w: .Fill, h: .Fixed { pt: h }, gap: 12.0 }) { mut v =>
+        map(s, mut v, w, h)
+        list(s, mut v)
+    }
+}
+
+priv fn crumbs(s: State, mut v: ui.View<Msg>) {
+    let small = v.style(words(12.0, ui.FACE_REGULAR, muted()))
+    let link = v.style(ui.Style { hover_bg: .Some(hover_bg()), radius: 5.0, pad: ui.Insets.xy(5.0, 3.0), ..words(12.0, ui.FACE_MEDIUM, ink()) })
+    v.row("crumbs", ui.Box { w: .Fill, h: .Fixed { pt: CRUMBS }, align: .Center, gap: 2.0 }) { mut v =>
+        v.button_box("home", "Home", .Hug, .Fixed { pt: 22.0 }, link, Msg.Look { node: 0 })
+        let trail = s.tree.trail(s.focus)
+        let from = trail.len().saturating_sub(TRAIL)
+        if from > 0 { v.text("cut", "› …", small) }
+        for i in from..trail.len() {
+            v.row_ix(i, ui.Box { align: .Center, gap: 2.0 }) { mut v =>
+                v.text("then", "›", small)
+                v.button_box("go", ui.tokens.fit(disk_name(s, trail[i]), 26, .Middle), .Hug, .Fixed { pt: 22.0 }, link, Msg.Look { node: trail[i] })
+            }
+        }
+        v.space()
+        let shown = s.over ?? s.marked ?? s.focus
+        let what = if shown == nanokeep.disk.REST { "Everything too small to draw" } else { "${ui.tokens.fit(if shown == 0 { "Home" } else { nanokeep.printable(s.tree.below(shown)) }, 60, .Middle)}  ${nanokeep.human(s.tree.bytes(shown))}" }
+        v.text("what", what, small)
+    }
+}
+
+priv fn shade(s: State, c: nanokeep.disk.Cell) -> ui.Color {
+    if c.node == nanokeep.disk.REST { return ui.Color.srgb(38, 38, 44, 1.0) }
+    let d = std.num.min(c.depth, 5)
+    if c.group { return ui.Color.srgb(28 + 6 * d, 34 + 7 * d, 50 + 10 * d, 1.0) }
+    if s.tree.is_dir(c.node) { ui.Color.srgb(44 + 6 * d, 74 + 7 * d, 128 + 9 * d, 1.0) } else { ui.Color.srgb(34 + 6 * d, 104 + 6 * d, 108 + 6 * d, 1.0) }
+}
+
+priv fn map(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let cs = nanokeep.disk.cells(s.tree, s.focus, w, h)
+    let back = v.style(ui.Style { bg: .Some(ui.Color.srgb(18, 18, 22, 1.0)), radius: 8.0 })
+    let name = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    let meta = ui.Font.sized(10.5, ui.FACE_REGULAR)
+    v.stack("map", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: back }) { mut v =>
+        if cs.is_empty() {
+            let _ = v.paint_text(if s.reading { "Reading…" } else { "Nothing to show here." }, ui.PaintText { at: ui.Rect.new(16.0, 14.0, w, 20.0), color: muted(), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        }
+        for c in cs {
+            let marked = s.marked == Option.Some(c.node)
+            let lit = s.over == Option.Some(cs[c.top.to_u64()].node) && c.depth == 0
+            let edge = if marked { ink() } else { ui.Color.srgb(150, 180, 240, 1.0) }
+            let _ = v.paint_rect(ui.PaintRect { at: c.rect, fill: shade(s, c), radius: if c.depth == 0 { 5.0 } else { 3.0 }, border_w: if marked || lit { 1.5 } else { 0.0 }, border_color: edge })
+        }
+        for c in cs {
+            let room = c.rect.w - 12.0
+            if c.group && !c.head || room < 34.0 || c.rect.h < 20.0 { continue }
+            let label = shorten(mut v, disk_name(s, c.node), room, name)
+            let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(c.rect.x + 6.0, c.rect.y + 3.0, room, 15.0), color: ink(), font: name })
+            let size = nanokeep.human(c.bytes)
+            if !c.group && c.rect.h >= 38.0 && v.measure_text(size, meta) <= room {
+                let _ = v.paint_text(size, ui.PaintText { at: ui.Rect.new(c.rect.x + 6.0, c.rect.y + 19.0, room, 14.0), color: ui.Color.srgb(205, 212, 226, 1.0), font: meta })
+            }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => match nanokeep.disk.hit(cs, e.x, e.y) {
+                .Some(i) => {
+                    let node = cs[cs[i].top.to_u64()].node
+                    if node == nanokeep.disk.REST { .Take } else { .Send(Msg.Look { node }) }
+                }
+                .None => .Take
+            }
+            .Move => {
+                let over: Option<u32> = if nanokeep.disk.hit(cs, e.x, e.y) is .Some(i) { .Some(cs[cs[i].top.to_u64()].node) } else { .None }
+                if over == s.over { .Take } else { .Send(Msg.Over { node: over }) }
+            }
+            .Leave => if s.over.is_some() { .Send(Msg.Over { node: .None }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn list(s: State, mut v: ui.View<Msg>) {
+    let found = !s.find.is_empty()
+    let rows = if found { s.hits.clone() } else { s.tree.children(s.focus, 1) }
+    let small = v.style(words(11.0, ui.FACE_REGULAR, muted()))
+    let plain = v.style(ui.Style { hover_bg: .Some(hover_bg()), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let on = v.style(ui.Style { bg: .Some(picked_bg()), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let file = v.style(words(12.0, ui.FACE_REGULAR, ink()))
+    let folder = v.style(words(12.0, ui.FACE_SEMIBOLD, ink()))
+    v.scroll("largest", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fill, gap: 1.0 }) { mut v =>
+        v.text("title", if found { "Largest matches" } else { "Largest here" }, small)
+        if rows.is_empty() { v.text("none", if s.reading { "Reading…" } else { "Nothing found." }, small) }
+        for i in 0..std.num.min(rows.len(), LISTED) {
+            let node = rows[i].node
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: if found { 36.0 } else { 24.0 } }, align: .Center, gap: 8.0, style: if s.marked == Option.Some(node) { on } else { plain } }) { mut v =>
+                v.on_click(Msg.Look { node })
+                let what = if s.tree.is_dir(node) { folder } else { file }
+                if found {
+                    v.col("words", ui.Box { w: .Fill }) { mut v =>
+                        v.text("name", ui.tokens.fit(disk_name(s, node), 26, .Middle), what)
+                        v.text("where", ui.tokens.fit(nanokeep.printable(s.tree.below(s.tree.parent(node))), 32, .Middle), small)
+                    }
+                } else { v.text_box("name", ui.tokens.fit(disk_name(s, node), 26, .Middle), .Fill, .Hug, what) }
+                v.text("size", nanokeep.human(rows[i].bytes), small)
+            }
+        }
+    }
+}

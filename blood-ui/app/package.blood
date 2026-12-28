@@ -1,10 +1,11 @@
-/// nanokeep's window in Blood `ui`: Processes and Cleanup. It looks and reports, and changes nothing.
+/// nanokeep's window in Blood `ui`: Processes, Cleanup and Disk. It looks and reports, and changes nothing.
 Package {
     name: "nanokeep.app"
     version: "0.1.0"
     entry: "nanokeep.app.main"
     deps: [
         Dep { name: "nanokeep", allow_ffi: true, caps: [.Env, .Fs] },
+        Dep { name: "nanokeep.disk", allow_ffi: true },
         Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
