@@ -45,6 +45,186 @@ test "cells cover the map in proportion and stay inside it" {
     assert cells(d, 0, 0.0, 0.0).is_empty() && cells(Tree.new("/x"), 0, 100.0, 100.0).is_empty()
 }
 
+/// A made-up tree of up to `folders` folders. No two files have the same size.
+priv fn grown(seed: u64, folders: u64) -> Tree {
+    let d = Tree.new("/x")
+    let roll = seed * 2 + 1
+    let next: u32 = 1
+    let todo: Vec<u32> = [0]
+    for i in 0..folders {
+        if i == todo.len() { break }
+        let b = Batch.new()
+        roll = std.hash.mix64(roll)
+        for k in 0..roll % 14 {
+            roll = std.hash.mix64(roll)
+            let dir = roll % 3 == 0
+            kid(mut b, next, "n${roll % 97}-$k", dir, if dir { 0 } else { (roll >> 8) % 60 * 4096 + next.to_u64() })
+            if dir { todo.push(next) }
+            next += 1
+        }
+        b.listed.push(listed(b, todo[i], 0, (roll >> 16) % 9 * 4096))
+        d.merge(move b)
+    }
+    d
+}
+
+test "settling puts the largest child first and keeps every path and size" {
+    for seed in 0..20 {
+        let old = grown(seed, 200)
+        let paths: Map<str, u64> = Map.new()
+        for i in 0..old.nodes.len() { paths.insert(old.below(i.to_u32()), old.nodes[i].bytes) }
+        let (files, count) = (old.files, old.nodes.len())
+        let d = (move old).settle(1_800_000_000)
+        assert d.at == 1_800_000_000 && d.files == files && d.nodes.len() == count
+        let end: u32 = 0
+        for i in 0..count {
+            let n = d.nodes[i]
+            assert paths.get(d.below(i.to_u32()))? == n.bytes
+            assert n.name_at == end
+            end += n.name_len.to_u32()
+            if n.next == NONE { continue }
+            let after = d.nodes[i + 1]
+            assert n.next == i.to_u32() + 1 && after.parent == n.parent && after.bytes <= n.bytes
+        }
+        for i in 1..count { assert d.nodes[i].parent >= d.nodes[i - 1].parent && d.nodes[i].parent < i.to_u32() }
+    }
+}
+
+test "equal sizes are settled by name" {
+    let d = Tree.new("/x")
+    let b = Batch.new()
+    for name in ["pear", "Pear", "fig", "figs", "apple"] { kid(mut b, b.kids.len().to_u32() + 1, name, true, 0) }
+    b.listed.push(listed(b, 0, 0, 10))
+    d.merge(move b)
+    let s = (move d).settle(1)
+    assert [s.name(p.node) for p in s.children(0, 0)] == ["Pear", "apple", "fig", "figs", "pear"]
+}
+
+test "a path leads to its node, or to the nearest folder that is left" {
+    let d = example().settle(1)
+    for i in 0..d.nodes.len() { assert d.find(d.below(i.to_u32())) == i.to_u32() }
+    let movies = d.find("Movies")
+    assert d.is_dir(movies) && d.name(d.find("Movies/film.mov")) == "film.mov"
+    assert d.find("Movies/gone.mov") == movies && d.find("Movies/film.mov/inside") == movies
+    assert d.find("Gone/deeper") == 0 && d.find("") == 0 && d.find("movies") == 0
+}
+
+/// Every cell of the map as text, with its path in place of its number.
+priv fn drawn(d: Tree) -> Vec<str> {
+    [
+        "${if c.node == REST { "rest" } else { d.below(c.node) }} ${c.bytes} ${c.rect.x} ${c.rect.y} ${c.rect.w} ${c.rect.h} ${c.depth} ${c.top} ${c.group} ${c.head}"
+        for c in cells(d, 0, 700.0, 500.0)
+    ]
+}
+
+test "a settled tree draws the same map" {
+    let seen: u64 = 0
+    for seed in 0..20 {
+        let old = grown(seed, 300)
+        let before = drawn(old)
+        seen += before.len()
+        assert drawn((move old).settle(1)) == before
+    }
+    assert seen > 1000
+}
+
+test "a saved tree comes back the same, for this user only" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = "${dir.path()}/new/tree"
+        assert load(file, "/x") is .None
+        for seed in 0..5 {
+            let old = grown(seed, 200)
+            old.denied = 3
+            old.skipped = 4
+            let d = (move old).settle(1_800_000_000 + seed.to_i64())
+            d.save(file)?
+            let .Some(back) = load(file, "/x") else { assert false; return }
+            assert back.root == d.root && back.at == d.at && back.files == d.files && back.denied == 3 && back.skipped == 4
+            assert back.nodes == d.nodes && back.names.view_of() == d.names.view_of()
+        }
+        assert std.sys.Fs.stat(file)?.mode & 0o777 == 0o600 && std.sys.Fs.stat("${dir.path()}/new")?.mode & 0o777 == 0o700
+        assert std.sys.Fs.list("${dir.path()}/new")?.len() == 1
+        assert load(file, "/y") is .None && load(file, "/x/") is .None && load(file, "") is .None
+        assert load("${dir.path()}/new", "/x") is .None
+        let alone = Tree.new("/x").settle(1)
+        alone.save(file)?
+        let .Some(back) = load(file, "/x") else { assert false; return }
+        assert back.nodes.len() == 1 && back.children(0, 0).is_empty()
+    }
+}
+
+test "a damaged file is no tree" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = "${dir.path()}/tree"
+        let d = example()
+        // Loose files in the root, so that its children may grow without outgrowing it.
+        d.nodes[0].bytes += 500
+        (move d).settle(1_800_000_000).save(file)?
+        let raw = std.sys.Fs.read(file)?
+        std.sys.Fs.write(file, raw.slice(0, raw.len() - 1))?
+        assert load(file, "/Users/me") is .None
+        std.sys.Fs.write(file, [])?
+        assert load(file, "/Users/me") is .None
+
+        assert decode(raw, "/Users/me") is .Some(_)
+        for n in 0..raw.len() { assert decode(raw.view_of()[0..n], "/Users/me") is .None }
+        let longer = raw.clone()
+        longer.push('x')
+        assert decode(longer, "/Users/me") is .None
+
+        // The magic, its version, the time, and the three lengths.
+        for (at, value) in [(0u64, 0u32), (4, 0x0002_6B73), (24, 0), (28, 0x8000_0000), (8, 4), (8, 0), (12, 1), (16, 0xFFFF_FFFF), (20, 0xFFFF_FFFF), (56, 8), (60, 0xFFFF_FFFF)] { assert !reads(raw, at, value) }
+        // The nodes are the root with 1500, Movies with 600, Code with 400, the film and Target.
+        let nodes = HEAD + "/Users/me".len()
+        for (node, field, value) in [
+            // Its parent is itself, or not the folder that lists it.
+            (1u64, 8u64, 1u32), (3, 8, 3), (3, 8, 2), (2, 8, 1), (0, 8, 1)
+            // Its first child is itself, is out of range, belongs to another folder, or is lost.
+            (1, 12, 1), (1, 12, 5), (1, 12, 4), (3, 12, 4), (4, 12, 0), (1, 12, NONE)
+            // Its sibling is not the next node, is out of range, or is cut off.
+            (1, 16, 3), (4, 16, 5), (1, 16, NONE), (0, 16, 1)
+            // Its name starts elsewhere or has another length. A file holds something.
+            (2, 20, 0), (4, 24, 0x0101_0007), (0, 24, 0x0101_0001), (1, 24, 0x0100_0006)
+            // It is smaller than what it holds, or larger than the sibling before it.
+            (1, 0, 599), (0, 0, 999), (2, 0, 601)
+        ] { assert !reads(raw, nodes + node * NODE + field, value) }
+        // A zero byte and a slash in the name of Movies.
+        assert !reads(raw, nodes + 5 * NODE, 0x69_00_6F_4D) && !reads(raw, nodes + 5 * NODE, 0x69_2F_6F_4D)
+    }
+}
+
+/// Whether the file is still read with this word changed.
+priv fn reads(raw: Vec<u8>, at: u64, value: u32) -> bool {
+    let bad = raw.clone()
+    bad.put_u32_le(at, value)
+    decode(bad, "/Users/me") is .Some(_)
+}
+
+/// Asks everything the window can ask, about every node.
+priv fn walked(d: Tree) -> u64 {
+    let seen = cells(d, 0, 700.0, 500.0).len() + d.search("n", 40).len()
+    for i in 0..d.nodes.len().to_u32() { seen += d.children(i, 0).len() + d.trail(i).len() + d.find(d.below(i)).to_u64() }
+    seen
+}
+
+test "a file with any one byte changed is refused or harmless" {
+    let raw = encoded(grown(3, 12).settle(1_800_000_000))
+    let refused: u64 = 0
+    let seen: u64 = 0
+    for at in 0..raw.len() {
+        for flip in [1u8, 2, 0x10, 0x80, 0xFF] {
+            let bad = raw.clone()
+            bad.set(at, bad.byte(at) ^ flip)
+            if decode(bad, "/x") is .Some(d) { seen += walked(d) } else { refused += 1 }
+        }
+    }
+    assert seen > 0 && refused > raw.len()
+}
+
 test "reading a real folder finds every byte that stat reports" {
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?

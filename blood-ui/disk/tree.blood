@@ -1,7 +1,12 @@
 /// The tree of a folder with its sizes, complete or still growing. Adapted from leech.
+///
+/// While a read runs, nodes are numbered as they were found and a folder's children are linked
+/// in any order. `settle` renumbers the finished tree: folders nearer to the root come first, the
+/// children of one folder stand together, largest first, and the names follow in the same order.
 namespace nanokeep.disk
 
-@derive(Copy) struct Node {
+/// 32 bytes, the same in memory and in the file.
+@repr(C) @derive(Copy, Eq) struct Node {
     /// Bytes in and below the node.
     bytes: u64 = 0
     parent: u32 = 0
@@ -27,6 +32,8 @@ pub struct Tree {
     pub denied: u64 = 0
     /// Folders left out: other disks, and contents that are only in the cloud.
     pub skipped: u64 = 0
+    /// Seconds since 1970 when the read finished, 0 while the tree grows.
+    pub at: i64 = 0
 }
 
 pub fn Tree.new(root: str) -> Tree {
@@ -106,6 +113,30 @@ priv fn Tree.add_bytes(mut d: Tree, node: u32, bytes: u64) {
     }
 }
 
+/// Renumbers a finished tree. Children of the same size are ordered by name.
+pub fn Tree.settle(move d: Tree, at: i64) -> Tree {
+    let nodes: Vec<Node> = Vec.with_capacity(d.nodes.len())
+    let names = std.bytes.Bytes.with_capacity(d.names.len())
+    nodes.push(d.nodes[0])
+    let kids: Vec<u32> = []
+    let i: u64 = 0
+    while i < nodes.len() {
+        // Until its turn comes, a node still holds the old number of its first child.
+        let c = nodes[i].first
+        while c != NONE { kids.push(c); c = d.nodes[c.to_u64()].next }
+        kids.sort_unstable_by() { a, b => d.nodes[b.to_u64()].bytes.cmp(d.nodes[a.to_u64()].bytes).then(std.bytes.cmp(d.raw_name(a), d.raw_name(b))) }
+        if !kids.is_empty() { nodes[i].first = nodes.len().to_u32() }
+        for k in 0..kids.len() {
+            let next = if k + 1 < kids.len() { nodes.len().to_u32() + 1 } else { NONE }
+            nodes.push(Node { parent: i.to_u32(), next, name_at: names.len().to_u32(), ..d.nodes[kids[k].to_u64()] })
+            names.push_bytes(d.raw_name(kids[k]))
+        }
+        kids.clear()
+        i += 1
+    }
+    Tree { root: d.root.clone(), nodes: move nodes, names: move names, files: d.files, denied: d.denied, skipped: d.skipped, at }
+}
+
 pub fn Tree.bytes(d: Tree, node: u32) -> u64 { d.nodes[node.to_u64()].bytes }
 pub fn Tree.parent(d: Tree, node: u32) -> u32 { d.nodes[node.to_u64()].parent }
 pub fn Tree.is_dir(d: Tree, node: u32) -> bool { d.nodes[node.to_u64()].dir }
@@ -127,6 +158,18 @@ pub fn Tree.below(d: Tree, node: u32) -> str {
         at = d.parent(at)
     }
     out
+}
+
+/// The node of a path that `below` wrote, or the nearest folder on the way that is still there.
+pub fn Tree.find(d: Tree, below: str) -> u32 {
+    let at: u32 = 0
+    for part in below.split("/") {
+        let c = d.nodes[at.to_u64()].first
+        while c != NONE && !std.bytes.eq(d.raw_name(c), part) { c = d.nodes[c.to_u64()].next }
+        if c == NONE { return if d.is_dir(at) { at } else { d.parent(at) } }
+        at = c
+    }
+    at
 }
 
 /// The folders from just under the root down to `node`.

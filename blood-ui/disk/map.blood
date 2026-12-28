@@ -67,13 +67,14 @@ priv fn larger(a: Part, b: Part) -> Ordering { b.bytes.cmp(a.bytes) }
 /// What is directly in `node`, largest first, without anything smaller than `least`.
 pub fn Tree.children(d: Tree, node: u32, least: u64) -> Vec<Part> {
     let all: Vec<Part> = []
+    let settled = d.at != 0
     let c = d.nodes[node.to_u64()].first
     while c != NONE {
-        let bytes = d.bytes(c)
-        if bytes >= least { all.push(Part { node: c, bytes }) }
-        c = d.nodes[c.to_u64()].next
+        let n = d.nodes[c.to_u64()]
+        if n.bytes >= least { all.push(Part { node: c, bytes: n.bytes }) } else if settled { break }
+        c = n.next
     }
-    all.sort_by(larger)
+    if !settled { all.sort_by(larger) }
     all
 }
 
