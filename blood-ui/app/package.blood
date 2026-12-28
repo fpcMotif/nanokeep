@@ -1,4 +1,4 @@
-/// nanokeep's window in Blood `ui`: Processes, Cleanup and Disk. It looks and reports, and changes nothing.
+/// nanokeep's window in Blood `ui` and BloodHeroUI: Processes, Cleanup and Disk. It looks and reports, and changes nothing.
 Package {
     name: "nanokeep.app"
     version: "0.1.0"
@@ -10,6 +10,10 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
         Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/core" } },
+        Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/theme" } },
+        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/components" } },
     ]
-    ffi: Ffi { symbols: ["sysctl", "proc_pid_rusage", "proc_pidinfo", "proc_pidpath", "mach_timebase_info", "getuid", "user_from_uid"] }
+    ffi: Ffi { symbols: ["sysctl", "proc_pid_rusage", "proc_pidinfo", "proc_pidpath", "mach_timebase_info", "getuid", "user_from_uid", "blood_mac_register_material"] }
 }

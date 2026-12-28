@@ -34,7 +34,14 @@ bundle() { # MAIN EXECUTABLE NAME
 P
     codesign --force --sign - "$out/$3.app"
 }
+# The links in THIRD_PARTY.md also work inside the app.
+notices="$out/NanokeepBlood.app/Contents/Resources"
+mkdir -p "$notices/licenses" "$notices/disk"
+cp blood-ui/THIRD_PARTY.md "$notices/"
+cp blood-ui/licenses/*.txt "$notices/licenses/"
+cp blood-ui/disk/LICENSE "$notices/disk/"
 bundle nanokeep.app.main nanokeep-blood NanokeepBlood
+codesign --verify --strict "$out/NanokeepBlood.app"
 bundle clots_app.main cleanup-clots CleanupClots
 ui="$out/NanokeepBlood.app/Contents/MacOS/nanokeep-blood"
 clots="$out/CleanupClots.app/Contents/MacOS/cleanup-clots"
