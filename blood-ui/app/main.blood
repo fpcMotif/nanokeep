@@ -11,6 +11,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
             min: .Some(ui.app.Size { w: 860.0, h: 520.0 }),
         },
         capacity: 2048,
+        theme: hero.kit(s.theme()),
     })
     sh.every("sample", std.time.seconds(SAMPLE_SECONDS), Msg.Tick)
     if s.scanning || s.reading { sh.every("scan", std.time.millis(if s.reading { DISK_MILLIS } else { POLL_MILLIS }), Msg.Poll) }
@@ -30,7 +31,7 @@ priv fn bench_sort(count: u64) -> u8 needs { ui.WindowHost, Kernel, std.sys.Cloc
     let cols = columns()
     for i in 0..count {
         let start = std.sys.Clock.now()
-        if !r.send(mut s, ui.app.MAIN, Msg.Sort { by: cols[i % cols.len()] }, update) { return 2 }
+        if !r.send(mut s, ui.app.MAIN, Msg.List { event: .Sort(i % cols.len()) }, update) { return 2 }
         if !r.next(mut s, shell, draw_main, update) { return 2 }
         let ms = (std.sys.Clock.now() - start).to_f64() / 1.0e6
         std.sys.Stdio.write_out("sort_ms=${std.text.fmt_f64_fixed(ms, 3)}\n") catch { std.sys.IoError { .. } => return 1 }
@@ -41,9 +42,10 @@ priv fn bench_sort(count: u64) -> u8 needs { ui.WindowHost, Kernel, std.sys.Cloc
 /// Shows the window until it closes. `asks` and `disk_asks` start a worker, `found` and `disk_found` bring its results.
 /// `posed` is for pictures: the scan is already in `found`, and the page stays put while
 /// Blood's own picture script presses Tab and Space.
-priv fn window(page: Page, posed: bool, home: str, asks: std.sync.Channel<bool>, found: std.sync.Channel<nanokeep.Found>, disk_asks: std.sync.Channel<str>, disk_found: std.sync.Channel<nanokeep.disk.News>) -> u8 needs { ui.WindowHost, Kernel, std.sys.Clock } {
+priv fn window(page: Page, theme: Palette, posed: bool, home: str, asks: std.sync.Channel<bool>, found: std.sync.Channel<nanokeep.Found>, disk_asks: std.sync.Channel<str>, disk_found: std.sync.Channel<nanokeep.disk.News>) -> u8 needs { ui.WindowHost, Kernel, std.sys.Clock } {
     let sampler = Sampler.new()
     let s = State { me: Kernel.uid(), page, ask: !posed, home: home.clone() }
+    s.wear(theme)
     if posed && page == .Disk { s.start_disk() }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -92,8 +94,14 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "--print-cleanup" { return print_cleanup() }
         if args.len() == 2 && args[0] == "--print-disk" { return print_disk(args[1]) }
         let page: Page = if args.len() >= 1 && args[0] == "--cleanup" { .Cleanup } else if args.len() >= 1 && args[0] == "--disk" { .Disk } else { .Processes }
-        let known = args.is_empty() || args[0] == "--cleanup" || args[0] == "--disk" || args[0] == "--headless-render"
+        let known = args.is_empty() || args[0] == "--cleanup" || args[0] == "--disk" || args[0] == "--theme" || args[0] == "--headless-render"
         if !known { return usage() }
+        let theme: Palette = .Blood
+        for i in 0..args.len() {
+            if args[i] != "--theme" { continue }
+            let .Some(p) = Palette.parse(args.get_cloned(i + 1) ?? "") else { return usage() }
+            theme = p
+        }
         let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
         defer (move asks).release()
         let found: std.sync.Channel<nanokeep.Found> = std.sync.Channel.unbounded()
@@ -112,7 +120,7 @@ pub fn main() -> u8 {
         scope {
             let worker = fork { nanokeep.feed_on_request(from, asks, found) }
             let reader = fork { nanokeep.disk.read_on_request(disk_asks, stop, disk_found) }
-            code = window(page, posed, home, asks, found, disk_asks, disk_found)
+            code = window(page, theme, posed, home,asks, found, disk_asks, disk_found)
             stop.store(true, .Release)
             asks.close()
             found.close()
@@ -157,6 +165,6 @@ priv fn print_disk(root: str) -> u8 needs { std.os.Libc, std.sys.Stdio, nanokeep
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: nanokeep [--cleanup | --disk | --print-cleanup | --print-disk FOLDER | --bench-sort COUNT]")
+    std.sys.Stdio.eprintln("usage: nanokeep [--cleanup | --disk] [--theme Blood | Graphite | Midnight | Moss | Paper]\n       nanokeep --print-cleanup | --print-disk FOLDER | --bench-sort COUNT")
     2
 }

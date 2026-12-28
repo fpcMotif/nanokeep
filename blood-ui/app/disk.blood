@@ -2,27 +2,73 @@
 namespace nanokeep.app
 
 const LIST_W: f32 = 268.0
+const LIST_ROW: f32 = 28.0
+/// A search result also says where it is.
+const FOUND_ROW: f32 = 44.0
+const LIST_TITLE: f32 = 24.0
 const CRUMBS: f32 = 24.0
 /// How many folders of the path are shown before the front is cut.
 priv const TRAIL: u64 = 5
 
 /// The size of the map in a window this large.
 pub fn map_size(w: f32, h: f32) -> (f32, f32) {
-    (std.num.max(w - SIDEBAR - 32.0 - LIST_W - 12.0, 0.0), std.num.max(h - TITLE_BAR - FOOT - HEAD - CRUMBS - 2.0 * GAP, 0.0))
+    (std.num.max(w - SIDEBAR - 2.0 * EDGE - LIST_W - 12.0, 0.0), std.num.max(h - TITLE_BAR - FOOT - HEAD - CRUMBS - 2.0 * GAP, 0.0))
 }
 
-priv fn shorten(mut v: ui.View<Msg>, text: str, w: f32, font: ui.Font) -> str {
-    let full = v.measure_text(text, font)
-    if full <= w { return text.clone() }
-    let count: u64 = 0
-    for _ in text.chars() { count += 1 }
-    let room = (count.to_f32() * w / full).to_u64()
-    if room < 4 { "" } else { ui.tokens.fit(text, room - 1, .Middle) }
+/// Some of the largest things on the disk, as rows of the list.
+pub struct Listing {
+    pub nodes: Vec<u32> = []
+    pub items: hero.Collection = hero.Collection.new([], .Single)
 }
 
-pub fn disk_name(s: State, node: u32) -> str {
+/// One folder as the page shows it, made before it is asked for.
+pub struct Place {
+    pub node: u32 = 0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub cells: Vec<nanokeep.disk.Cell> = []
+    pub list: Listing = Listing {}
+    /// The folders above, without those that are cut, and the folder itself.
+    pub trail: Vec<u32> = []
+    pub crumbs: Vec<hero.Item> = []
+}
+
+pub fn disk_name(tree: nanokeep.disk.Tree, node: u32) -> str {
     if node == nanokeep.disk.REST { return "Smaller" }
-    if node == 0 { "Home" } else { nanokeep.printable(s.tree.name(node)) }
+    if node == 0 { "Home" } else { nanokeep.printable(tree.name(node)) }
+}
+
+pub fn listing(tree: nanokeep.disk.Tree, parts: [nanokeep.disk.Part], found: bool) -> Listing {
+    let out = Listing {}
+    let items: Vec<hero.Item> = []
+    for i in 0..std.num.min(parts.len, LISTED) {
+        let node = parts[i].node
+        out.nodes.push(node)
+        items.push(hero.Item {
+            key: "$node", label: ui.tokens.fit(disk_name(tree, node), 24, .Middle), hint: nanokeep.human(parts[i].bytes)
+            detail: if found { ui.tokens.fit(nanokeep.printable(tree.below(tree.parent(node))), 34, .Middle) } else { "" }
+            icon: .Some(if tree.is_dir(node) { .Folder } else { .File })
+        })
+    }
+    out.items = hero.Collection.new(move items, .Single)
+    out.items.behavior = .Replace
+    out
+}
+
+pub fn place(tree: nanokeep.disk.Tree, node: u32, w: f32, h: f32) -> Place {
+    let all = tree.trail(node)
+    let cut = all.len().saturating_sub(TRAIL)
+    let trail: Vec<u32> = [0]
+    let crumbs: Vec<hero.Item> = [hero.Item { key: "home", label: "Home" }]
+    if cut > 0 {
+        trail.push(all[cut - 1])
+        crumbs.push(hero.Item { key: "cut", label: "…" })
+    }
+    for i in cut..all.len() {
+        trail.push(all[i])
+        crumbs.push(hero.Item { key: "${all[i]}", label: ui.tokens.fit(disk_name(tree, all[i]), 26, .Middle) })
+    }
+    Place { node, w, h, cells: nanokeep.disk.cells(tree, node, w, h), list: listing(tree, tree.children(node, 1), false), trail, crumbs }
 }
 
 priv fn note(s: State) -> str {
@@ -34,72 +80,63 @@ priv fn note(s: State) -> str {
 }
 
 priv fn disk(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme()
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Up)
-    v.row("bar", ui.Box { h: .Fixed { pt: HEAD }, align: .Center, gap: 12.0 }) { mut v =>
-        heading(mut v, "Disk", note(s))
-        v.field("search", "Search files and folders", s.find, ui.FieldSpec { w: .Fixed { pt: 200.0 } }) { move text => Msg.Find { text: move text } }
-        let st = v.style(ui.Style { bg: .Some(card_bg()), hover_bg: .Some(hover_bg()), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0), ..words(12.0, ui.FACE_MEDIUM, if s.reading { muted() } else { ink() }) })
-        v.button_box("read", if s.reading { "Reading…" } else { "Read again" }, .Fixed { pt: 96.0 }, .Fixed { pt: 28.0 }, st, Msg.ReadDisk)
+    bar(mut v, t, "Disk", note(s)) { mut v =>
+        hero.input(mut v, "search", "Search files and folders", s.find, t, hero.Input { width: .Fixed { pt: 220.0 }, size: .Sm, icon: .Some(.Search) }) { move text => Msg.Find { text: move text } }
+        hero.button(mut v, "read", if s.reading { "Reading" } else { "Read again" }, t, hero.Button { variant: .Tertiary, size: .Sm, pending: s.reading }, Msg.ReadDisk)
     }
-    crumbs(s, mut v)
-    let (w, h) = map_size(v.width(), v.height())
-    v.row("body", ui.Box { w: .Fill, h: .Fixed { pt: h }, gap: 12.0 }) { mut v =>
-        map(s, mut v, w, h)
-        list(s, mut v)
-    }
-}
-
-priv fn crumbs(s: State, mut v: ui.View<Msg>) {
-    let small = v.style(words(12.0, ui.FACE_REGULAR, muted()))
-    let link = v.style(ui.Style { hover_bg: .Some(hover_bg()), radius: 5.0, pad: ui.Insets.xy(5.0, 3.0), ..words(12.0, ui.FACE_MEDIUM, ink()) })
-    v.row("crumbs", ui.Box { w: .Fill, h: .Fixed { pt: CRUMBS }, align: .Center, gap: 2.0 }) { mut v =>
-        v.button_box("home", "Home", .Hug, .Fixed { pt: 22.0 }, link, Msg.Look { node: 0 })
-        let trail = s.tree.trail(s.focus)
-        let from = trail.len().saturating_sub(TRAIL)
-        if from > 0 { v.text("cut", "› …", small) }
-        for i in from..trail.len() {
-            v.row_ix(i, ui.Box { align: .Center, gap: 2.0 }) { mut v =>
-                v.text("then", "›", small)
-                v.button_box("go", ui.tokens.fit(disk_name(s, trail[i]), 26, .Middle), .Hug, .Fixed { pt: 22.0 }, link, Msg.Look { node: trail[i] })
-            }
-        }
+    v.row("path", ui.Box { w: .Fill, h: .Fixed { pt: CRUMBS }, align: .Center, gap: 12.0 }) { mut v =>
+        hero.breadcrumbs(mut v, "crumbs", s.place.crumbs, t) { i => Msg.Look { node: s.place.trail[i] } }
         v.space()
         let shown = s.over ?? s.marked ?? s.focus
         let what = if shown == nanokeep.disk.REST { "Everything too small to draw" } else { "${ui.tokens.fit(if shown == 0 { "Home" } else { nanokeep.printable(s.tree.below(shown)) }, 60, .Middle)}  ${nanokeep.human(s.tree.bytes(shown))}" }
-        v.text("what", what, small)
+        quiet(mut v, "what", what, t, .Hug)
+    }
+    let (w, h) = map_size(v.width(), v.height())
+    v.row("body", ui.Box { w: .Fill, h: .Fixed { pt: h }, gap: 12.0 }) { mut v =>
+        if s.place.w == w && s.place.h == h { map(s, mut v, w, h, s.place.cells) } else { map(s, mut v, w, h, nanokeep.disk.cells(s.tree, s.focus, w, h)) }
+        list(s, mut v, h)
     }
 }
 
-priv fn shade(s: State, c: nanokeep.disk.Cell) -> ui.Color {
-    if c.node == nanokeep.disk.REST { return ui.Color.srgb(38, 38, 44, 1.0) }
-    let d = std.num.min(c.depth, 5)
-    if c.group { return ui.Color.srgb(28 + 6 * d, 34 + 7 * d, 50 + 10 * d, 1.0) }
-    if s.tree.is_dir(c.node) { ui.Color.srgb(44 + 6 * d, 74 + 7 * d, 128 + 9 * d, 1.0) } else { ui.Color.srgb(34 + 6 * d, 104 + 6 * d, 108 + 6 * d, 1.0) }
+priv fn shorten(mut v: ui.View<Msg>, text: str, w: f32, font: ui.Font) -> str {
+    let full = v.measure_text(text, font)
+    if full <= w { return text.clone() }
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    let room = (count.to_f32() * w / full).to_u64()
+    if room < 4 { "" } else { ui.tokens.fit(text, room - 1, .Middle) }
 }
 
-priv fn map(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let cs = nanokeep.disk.cells(s.tree, s.focus, w, h)
-    let back = v.style(ui.Style { bg: .Some(ui.Color.srgb(18, 18, 22, 1.0)), radius: 8.0 })
+priv fn shade(s: State, c: nanokeep.disk.Cell) -> ui.Color {
+    let coat = s.coats[s.coat]
+    let d = std.num.min(c.depth.to_u64(), LEVELS - 1)
+    hero.ink(if c.node == nanokeep.disk.REST { coat.rest } else if c.group { coat.open[d] } else if s.tree.is_dir(c.node) { coat.folder[d] } else { coat.file[d] })
+}
+
+priv fn map(s: State, mut v: ui.View<Msg>, w: f32, h: f32, cs: Vec<nanokeep.disk.Cell>) {
+    let t = s.theme()
     let name = ui.Font.sized(11.5, ui.FACE_MEDIUM)
     let meta = ui.Font.sized(10.5, ui.FACE_REGULAR)
-    v.stack("map", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: back }) { mut v =>
+    v.stack("map", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
         if cs.is_empty() {
-            let _ = v.paint_text(if s.reading { "Reading…" } else { "Nothing to show here." }, ui.PaintText { at: ui.Rect.new(16.0, 14.0, w, 20.0), color: muted(), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            let title = if s.reading { "Reading…" } else { "Nothing to show here." }
+            hero.empty_state(mut v, "none", t, hero.EmptyState { title: title.clone(), icon: .Some(.HardDrive) }) { mut _v => () }
         }
         for c in cs {
             let marked = s.marked == Option.Some(c.node)
             let lit = s.over == Option.Some(cs[c.top.to_u64()].node) && c.depth == 0
-            let edge = if marked { ink() } else { ui.Color.srgb(150, 180, 240, 1.0) }
-            let _ = v.paint_rect(ui.PaintRect { at: c.rect, fill: shade(s, c), radius: if c.depth == 0 { 5.0 } else { 3.0 }, border_w: if marked || lit { 1.5 } else { 0.0 }, border_color: edge })
+            let _ = v.paint_rect(ui.PaintRect { at: c.rect, fill: shade(s, c), radius: if c.depth == 0 { 6.0 } else { 4.0 }, border_w: if marked || lit { 1.5 } else { 0.0 }, border_color: hero.ink(if marked { t.foreground } else { t.accent }) })
         }
         for c in cs {
             let room = c.rect.w - 12.0
             if c.group && !c.head || room < 34.0 || c.rect.h < 20.0 { continue }
-            let label = shorten(mut v, disk_name(s, c.node), room, name)
-            let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(c.rect.x + 6.0, c.rect.y + 3.0, room, 15.0), color: ink(), font: name })
+            let label = shorten(mut v, disk_name(s.tree, c.node), room, name)
+            let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(c.rect.x + 6.0, c.rect.y + 3.0, room, 15.0), color: hero.ink(t.foreground), font: name })
             let size = nanokeep.human(c.bytes)
             if !c.group && c.rect.h >= 38.0 && v.measure_text(size, meta) <= room {
-                let _ = v.paint_text(size, ui.PaintText { at: ui.Rect.new(c.rect.x + 6.0, c.rect.y + 19.0, room, 14.0), color: ui.Color.srgb(205, 212, 226, 1.0), font: meta })
+                let _ = v.paint_text(size, ui.PaintText { at: ui.Rect.new(c.rect.x + 6.0, c.rect.y + 19.0, room, 14.0), color: hero.ink(t.foreground).with_alpha(0.72), font: meta })
             }
         }
     }
@@ -122,30 +159,19 @@ priv fn map(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
-priv fn list(s: State, mut v: ui.View<Msg>) {
+priv fn list(s: State, mut v: ui.View<Msg>, h: f32) {
+    let t = s.theme()
     let found = !s.find.is_empty()
-    let rows = if found { s.hits.clone() } else { s.tree.children(s.focus, 1) }
-    let small = v.style(words(11.0, ui.FACE_REGULAR, muted()))
-    let plain = v.style(ui.Style { hover_bg: .Some(hover_bg()), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0) })
-    let on = v.style(ui.Style { bg: .Some(picked_bg()), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0) })
-    let file = v.style(words(12.0, ui.FACE_REGULAR, ink()))
-    let folder = v.style(words(12.0, ui.FACE_SEMIBOLD, ink()))
-    v.scroll("largest", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fill, gap: 1.0 }) { mut v =>
-        v.text("title", if found { "Largest matches" } else { "Largest here" }, small)
-        if rows.is_empty() { v.text("none", if s.reading { "Reading…" } else { "Nothing found." }, small) }
-        for i in 0..std.num.min(rows.len(), LISTED) {
-            let node = rows[i].node
-            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: if found { 36.0 } else { 24.0 } }, align: .Center, gap: 8.0, style: if s.marked == Option.Some(node) { on } else { plain } }) { mut v =>
-                v.on_click(Msg.Look { node })
-                let what = if s.tree.is_dir(node) { folder } else { file }
-                if found {
-                    v.col("words", ui.Box { w: .Fill }) { mut v =>
-                        v.text("name", ui.tokens.fit(disk_name(s, node), 26, .Middle), what)
-                        v.text("where", ui.tokens.fit(nanokeep.printable(s.tree.below(s.tree.parent(node))), 32, .Middle), small)
-                    }
-                } else { v.text_box("name", ui.tokens.fit(disk_name(s, node), 26, .Middle), .Fill, .Hug, what) }
-                v.text("size", nanokeep.human(rows[i].bytes), small)
-            }
+    v.col("largest", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fill }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed { pt: LIST_TITLE }, pad: ui.Insets { left: 10.0 } }) { mut v => quiet(mut v, "text", if found { "Largest matches" } else { "Largest here" }, t, .Hug) }
+        let items = if found { s.hits.items } else { s.place.list.items }
+        if items.len() == 0 {
+            let title = if s.reading { "Reading…" } else { "Nothing found." }
+            hero.empty_state(mut v, "none", t, hero.EmptyState { title: title.clone() }) { mut _v => () }
+            return
         }
+        let row = if found { FOUND_ROW } else { LIST_ROW }
+        let rows = ((h - LIST_TITLE) / row).to_u64()
+        hero.list_box(mut v, "rows", items, t, hero.ListBox { rows, row_height: row, surface: false, checkmarks: false }) { event => Msg.Largest { event } }
     }
 }

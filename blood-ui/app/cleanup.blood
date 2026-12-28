@@ -1,0 +1,63 @@
+/// The Cleanup page: what could be removed, by category, and the largest things in each.
+namespace nanokeep.app
+
+const CARD_HEAD: f32 = 48.0
+const ITEM: f32 = 22.0
+
+/// Lines below an open category: its largest items, or why there are none.
+priv fn item_rows(l: nanokeep.Line) -> u64 {
+    if l.top.is_empty() { return 1 }
+    l.top.len() + (if l.count > l.top.len() { 1 } else { 0 }) + (if l.skipped > 0 { 1 } else { 0 })
+}
+
+priv fn cleanup(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme()
+    let read: u64 = 0
+    for l in s.lines { if l.state != .Waiting { read += 1 } }
+    let note = if !s.problem.is_empty() { s.problem.clone() } else if s.scanning { "Scanning. This only looks, nothing is changed." } else { "This only looks, nothing is changed." }
+    bar(mut v, t, "Cleanup", note) { mut v =>
+        if s.scanning { hero.progress_bar(mut v, "progress", "", .Some(read.to_f32() / s.lines.len().to_f32()), t, hero.Progress { width: 160.0, height: 4.0 }) }
+        hero.button(mut v, "rescan", if s.scanning { "Scanning" } else { "Scan again" }, t, hero.Button { variant: .Tertiary, size: .Sm, pending: s.scanning }, Msg.Rescan)
+    }
+    hero.heading(mut v, "total", nanokeep.total_text(s.lines), t, .H5)
+    v.scroll("lines", ui.Box { w: .Fill, h: .Fill, gap: GAP }) { mut v =>
+        for i in 0..s.lines.len() { category(s, mut v, i) }
+    }
+}
+
+priv fn category(s: State, mut v: ui.View<Msg>, i: u64) {
+    let t = s.theme()
+    let l = s.lines[i]
+    let height = item_rows(l).to_f32() * ITEM + 16.0
+    hero.card(mut v, l.name, t, hero.Card { padding: 0.0 }) { mut v =>
+        v.stack("line", ui.Box { w: .Fill }) { mut v =>
+            v.col("fold", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                hero.disclosure(mut v, "open", l.title, s.open == .Some(i), t, hero.Disclosure { height, trigger_height: CARD_HEAD, plain: true }, Msg.Open { at: i }) { mut v => items(l, mut v, t) }
+            }
+            v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: CARD_HEAD }, align: .Center, justify: .End, gap: 12.0, pad: ui.Insets { right: 44.0 } }) { mut v =>
+                quiet(mut v, "files", l.files_text(), t, .Hug)
+                let ink = if l.state == .NoAccess { t.warning } else if l.state == .Waiting { t.muted } else { t.foreground }
+                hero.text(mut v, "size", l.size_text(), t, hero.Text { face: ui.FACE_SEMIBOLD, color: .Some(ink), width: .Fixed { pt: 76.0 }, align: .Right })
+                v.row("pick", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                    hero.toggle_button(mut v, "choose", if l.picked { "Selected" } else { "Select" }, l.picked, t, hero.Button { size: .Sm, full_width: true }, Msg.Choose { at: i })
+                }
+            }
+        }
+    }
+}
+
+priv fn items(l: nanokeep.Line, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    v.col("items", ui.Box { w: .Fill }) { mut v =>
+        if l.state == .Waiting { quiet(mut v, "none", "Not read yet.", t, .Fill) }
+        if l.state == .NoAccess { quiet(mut v, "none", "Give this app Full Disk Access in System Settings to see it.", t, .Fill) }
+        if l.state == .Ready && l.top.is_empty() { quiet(mut v, "none", "Nothing here.", t, .Fill) }
+        for i in 0..l.top.len() {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ITEM }, align: .Center, gap: 12.0 }) { mut v =>
+                quiet(mut v, "path", ui.tokens.fit(l.top[i].path, 90, .Middle), t, .Fill)
+                quiet(mut v, "size", "${nanokeep.human(l.top[i].bytes)}${if l.top[i].whole { "" } else { " or more" }}", t, .Hug)
+            }
+        }
+        if l.count > l.top.len() { quiet(mut v, "more", "and ${nanokeep.counted(l.count - l.top.len(), "more item", "more items")}", t, .Fill) }
+        if l.skipped > 0 { quiet(mut v, "skipped", nanokeep.counted(l.skipped, "item skipped", "items skipped"), t, .Fill) }
+    }
+}

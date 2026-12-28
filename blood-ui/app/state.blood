@@ -6,15 +6,25 @@ const DISK_BUDGET_NS: u64 = 20_000_000
 
 @derive(Copy, Eq) pub enum Page { Processes, Cleanup, Disk }
 
+priv fn pages() -> Vec<Page> { [.Processes, .Cleanup, .Disk] }
+
+pub fn Page.index(p: Page) -> u64 {
+    match p {
+        .Processes => 0
+        .Cleanup => 1
+        .Disk => 2
+    }
+}
+
 pub enum Msg {
     Tick
     Poll
-    Go { page: Page }
-    Sort { by: Column }
-    Pick { show: u64 }
+    Go { to: hero.Navigation }
+    Theme { event: hero.PickerEvent }
+    Pick { to: hero.Navigation }
     Query { text: str }
-    Select { pid: i32 }
-    Scroll { dy: f32, view: f32 }
+    /// Something was done to the process table.
+    List { event: hero.ListEvent }
     Choose { at: u64 }
     Open { at: u64 }
     Rescan
@@ -23,20 +33,24 @@ pub enum Msg {
     Up
     Over { node: Option<u32> }
     Find { text: str }
+    /// Something was done to the list beside the map.
+    Largest { event: hero.ListEvent }
     ReadDisk
 }
 
 pub struct State {
     pub page: Page = .Processes
+    pub coats: Vec<Coat> = coats()
+    /// The theme in use, as a place in `coats`.
+    pub coat: u64 = 0
+    pub picker: hero.PickerState = theme_picker()
     pub me: u32 = 0
     pub rows: Vec<Proc> = []
-    pub shown: Vec<u64> = []
+    pub table: hero.Collection = hero.Collection.new([], .Single)
     pub sort: Column = .Memory
     pub down: bool = true
     pub show: Show = .Mine
     pub query: str = ""
-    pub selected: i32 = 0
-    pub top: f32 = 0.0
     /// The sampler should read again.
     pub due: bool = true
     pub lines: Vec<nanokeep.Line> = nanokeep.waiting_lines()
@@ -50,12 +64,15 @@ pub struct State {
     pub reading: bool = false
     /// The disk reader should start.
     pub ask_disk: bool = true
+    /// The size of the map.
+    pub room: (f32, f32) = map_size(WIDTH, HEIGHT)
     /// The folder that fills the map.
     pub focus: u32 = 0
+    pub place: Place = Place {}
     pub marked: Option<u32> = .None
     pub over: Option<u32> = .None
     pub find: str = ""
-    pub hits: Vec<nanokeep.disk.Part> = []
+    pub hits: Listing = Listing {}
 }
 
 priv fn shows() -> Vec<Show> { [.All, .Apps, .Mine, .System] }
@@ -69,7 +86,37 @@ pub fn show_index(show: Show) -> u64 {
     }
 }
 
-pub fn State.refresh(mut s: State) { s.shown = visible(s.rows, s.show, s.query, s.sort, s.down, s.me) }
+priv fn coats() -> Vec<Coat> {
+    let out: Vec<Coat> = []
+    for p in palettes() { out.push(p.coat()) }
+    out
+}
+
+priv fn theme_picker() -> hero.PickerState {
+    let names: Vec<hero.Item> = []
+    for p in palettes() { names.push(hero.Item { key: p.title(), label: p.title() }) }
+    let picker = hero.PickerState.new(move names)
+    let _ = picker.data.selected.activate(palettes()[0].title(), .Single, .Replace, true)
+    move picker
+}
+
+pub fn State.theme(s: State) -> view hero.theme.Theme { s.coats[s.coat].theme }
+
+pub fn State.wear(mut s: State, p: Palette) {
+    for i in 0..s.coats.len() { if s.coats[i].palette == p { s.coat = i } }
+    let _ = s.picker.data.selected.activate(p.title(), .Single, .Replace, true)
+}
+
+pub fn State.refresh(mut s: State) {
+    let items: Vec<hero.Item> = []
+    for i in visible(s.rows, s.show, s.query, s.sort, s.down, s.me) {
+        let p = s.rows[i]
+        let cells: Vec<str> = []
+        for c in columns() { if c != .Name { cells.push(p.cell(c)) } }
+        items.push(hero.Item { key: "${p.pid}", label: ui.tokens.fit(p.name, 40, .Middle), cells })
+    }
+    s.table.replace(move items)
+}
 
 /// Takes what the scanner sent. True when the screen has to be drawn again.
 pub fn State.take(mut s: State, move found: nanokeep.Found) -> bool {
@@ -84,42 +131,47 @@ pub fn State.take(mut s: State, move found: nanokeep.Found) -> bool {
     s.page == .Cleanup
 }
 
-pub fn max_top(total: u64, view: f32) -> f32 { std.num.max(total.to_f32() * ROW - view, 0.0) }
-
-/// The rows on screen when the list is scrolled down by `top`.
-pub fn list_at(top: f32, total: u64, view: f32) -> ui.ListAt {
-    let y = std.num.clamp(top, 0.0, max_top(total, view))
-    let first = (y / ROW).to_u64()
-    let end = std.num.min(first + (view / ROW).to_u64() + 2, total)
-    ui.ListAt { first, end, anchor: first, top: first.to_f32() * ROW - y, sticky: .None, count: total }
+/// Shows a folder on the Disk page and marks `file` in it.
+pub fn State.show_place(mut s: State, node: u32, file: Option<u32>) {
+    s.focus = node
+    s.over = .None
+    s.marked = file
+    s.place = place(s.tree, node, s.room.0, s.room.1)
+    if file is .Some(f) { let _ = s.place.list.items.selected.activate("$f", .Single, .Replace, true) }
 }
 
-pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+pub fn State.look(mut s: State, node: u32) {
+    if !s.tree.is_dir(node) { s.show_place(s.tree.parent(node), .Some(node)); return }
+    s.find = ""
+    s.hits = Listing {}
+    s.show_place(node, .None)
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => { s.due = s.page == .Processes }
         .Poll => {}
-        .Go { page } => {
-            s.page = page
-            if page == .Processes { s.due = true }
+        .Go { to } => {
+            s.page = pages()[to.focus(mut cmds)]
+            if s.page == .Processes { s.due = true }
         }
-        .Sort { by } => {
-            s.down = if s.sort == by { !s.down } else { by.starts_down() }
-            s.sort = by
-            s.top = 0.0
-            s.refresh()
-        }
-        .Pick { show } => {
-            s.show = shows()[show]
-            s.top = 0.0
+        .Theme { event } => { if s.picker.apply(event, mut cmds) is .Some(i) { s.coat = i } }
+        .Pick { to } => {
+            s.show = shows()[to.focus(mut cmds)]
             s.refresh()
         }
         .Query { text } => {
             s.query = move text
-            s.top = 0.0
             s.refresh()
         }
-        .Select { pid } => { s.selected = if s.selected == pid { 0 } else { pid } }
-        .Scroll { dy, view } => { s.top = std.num.clamp(std.num.min(s.top, max_top(s.shown.len(), view)) + dy, 0.0, max_top(s.shown.len(), view)) }
+        .List { event } => {
+            if event is .Sort(i) {
+                let by = columns()[i]
+                s.down = if s.sort == by { !s.down } else { by.starts_down() }
+                s.sort = by
+                s.refresh()
+            } else { let _ = s.table.apply(event, mut cmds) }
+        }
         .Choose { at } => { if at < s.lines.len() { s.lines[at].picked = !s.lines[at].picked } }
         .Open { at } => { s.open = if s.open == .Some(at) { .None } else { .Some(at) } }
         .Rescan => {
@@ -127,26 +179,18 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
             s.problem = ""
             s.ask = true
         }
-        .Look { node } => {
-            s.over = .None
-            if s.tree.is_dir(node) {
-                s.focus = node
-                s.marked = .None
-                s.find = ""
-                s.hits = []
-            } else {
-                s.focus = s.tree.parent(node)
-                s.marked = .Some(node)
-            }
-        }
-        .Up => {
-            s.over = .None
-            if s.marked.is_some() { s.marked = .None } else { s.focus = s.tree.parent(s.focus) }
-        }
+        .Look { node } => s.look(node)
+        .Up => s.show_place(if s.marked.is_some() { s.focus } else { s.tree.parent(s.focus) }, .None)
         .Over { node } => { s.over = node }
         .Find { text } => {
             s.find = move text
-            s.hits = s.tree.search(s.find, LISTED)
+            s.hits = listing(s.tree, s.tree.search(s.find, LISTED), true)
+        }
+        .Largest { event } => {
+            let found = !s.find.is_empty()
+            if event is .Pick(i) { s.look(if found { s.hits.nodes[i] } else { s.place.list.nodes[i] }) }
+            else if found { let _ = s.hits.items.apply(event, mut cmds) }
+            else { let _ = s.place.list.items.apply(event, mut cmds) }
         }
         .ReadDisk => { if !s.reading { s.ask_disk = true } }
     }
@@ -157,17 +201,15 @@ pub fn State.start_disk(mut s: State) {
     s.tree = nanokeep.disk.Tree.new(s.home)
     s.ask_disk = false
     s.reading = true
-    s.focus = 0
-    s.marked = .None
-    s.over = .None
-    s.find = ""
-    s.hits = []
+    s.look(0)
 }
 
 /// Merges what the disk reader found. True when the screen has to be drawn again.
 pub fn State.take_disk(mut s: State, found: std.sync.Channel<nanokeep.disk.News>) -> bool {
     if !s.reading || found.len() == 0 { return false }
     if s.tree.take(found, DISK_BUDGET_NS) { s.reading = false }
-    if !s.find.is_empty() { s.hits = s.tree.search(s.find, LISTED) }
+    if !s.find.is_empty() { s.hits = listing(s.tree, s.tree.search(s.find, LISTED), true) }
+    let marked = s.marked
+    s.show_place(s.focus, marked)
     s.page == .Disk
 }

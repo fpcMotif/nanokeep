@@ -1,5 +1,8 @@
 namespace nanokeep.app
 
+priv fn page() -> ui.Id { ui.key("window").child("page") }
+priv fn process_row(i: u64) -> ui.Id { page().child("rows").child("surface").child("body").child("rows").index(i) }
+
 priv fn many(n: u64) -> State {
     let s = State { me: 501, show: .All, sort: .Pid, down: false }
     for i in 0..n {
@@ -9,11 +12,13 @@ priv fn many(n: u64) -> State {
     s
 }
 
-priv fn open(s: State, mut sh: ui.FakeShell) -> ui.Scene<Msg> {
-    let w = ui.Scene.open<Msg>(2048, WIDTH, HEIGHT)
+priv fn open_tall(s: State, mut sh: ui.FakeShell, h: f32) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(2048, WIDTH, h)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w
 }
+
+priv fn open(s: State, mut sh: ui.FakeShell) -> ui.Scene<Msg> { open_tall(s, mut sh, HEIGHT) }
 
 priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let c = move cmds
@@ -21,30 +26,43 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     c
 }
 
+/// Runs the opening of a menu to its end.
+priv fn settle(mut s: State, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell) {
+    for i in 1..=100 {
+        w.input_with(mut s, .Tick { now_ns: i * 10_000_000 }, draw, on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        if !w.wants_frame_now() { return }
+    }
+}
+
 test "only the visible process rows are built, at any scroll position" {
     let s = many(900)
     let sh = ui.FakeShell {}
-    let rows = ui.key("window").child("page").child("rows")
     let w = open(s, mut sh)
-    assert w.rect_of(rows) is .Some(r) && r.h == rows_height(HEIGHT)
-    let at = list_at(0.0, 900, rows_height(HEIGHT))
-    assert at.first == 0 && at.end < 30
-    let last = list_at(1.0e9, 900, rows_height(HEIGHT))
-    assert last.end == 900 && last.first > 860
-    assert list_at(50.0, 0, 100.0).end == 0
+    assert w.rect_of(page().child("rows")) is .Some(r) && r.h == table_height(HEIGHT)
+    assert w.rect_of(process_row(0)) is .Some(_) && w.rect_of(process_row(30)) is .None
+    w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: 1.0e9 }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(process_row(899)) is .Some(_) && w.rect_of(process_row(860)) is .None
+    let none = many(0)
+    let empty = open(none, mut sh)
+    assert empty.rect_of(process_row(0)) is .None && empty.rect_of(page().child("none")) is .Some(_)
 }
 
 test "scrolling moves the list and stops at both ends" {
     let s = many(100)
+    let sh = ui.FakeShell {}
+    // Ten rows of 24 points fit.
+    let w = open_tall(s, mut sh, 240.0 + HEIGHT - table_height(HEIGHT) + TABLE_HEAD)
+    w.input_with(mut s, .Wheel { x: 600.0, y: 200.0, dy: -50.0 }, draw, on)
+    assert s.table.scroll_offset() == 0.0
+    w.input_with(mut s, .Wheel { x: 600.0, y: 200.0, dy: 60.0 }, draw, on)
+    assert s.table.scroll_offset() == 60.0
+    w.input_with(mut s, .Wheel { x: 600.0, y: 200.0, dy: 1.0e9 }, draw, on)
+    assert s.table.scroll_offset() == 2160.0
     let cmds: ui.Cmds<Msg> = ui.Cmds.new()
-    update(mut s, .Scroll { dy: -50.0, view: 240.0 }, mut cmds)
-    assert s.top == 0.0
-    update(mut s, .Scroll { dy: 60.0, view: 240.0 }, mut cmds)
-    assert s.top == 60.0
-    update(mut s, .Scroll { dy: 1.0e9, view: 240.0 }, mut cmds)
-    assert s.top == 2160.0
     update(mut s, .Query { text: "p1" }, mut cmds)
-    assert s.top == 0.0 && s.shown.len() == 11
+    assert s.table.scroll_offset() == 0.0 && s.table.len() == 11
 }
 
 test "the wheel over the list scrolls it" {
@@ -52,18 +70,20 @@ test "the wheel over the list scrolls it" {
     let sh = ui.FakeShell {}
     let w = open(s, mut sh)
     w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: 240.0 }, draw, on)
-    assert s.top == 240.0
+    assert s.table.scroll_offset() == 240.0
 }
 
 test "clicking a column sorts by it and clicking again turns it around" {
     let s = many(30)
     let sh = ui.FakeShell {}
     let w = open(s, mut sh)
-    let memory = ui.key("window").child("page").child("columns").child("Memory")
+    let at: u64 = 0
+    while columns()[at] != .Memory { at += 1 }
+    let memory = page().child("rows").child("head").index(at)
     w.input_with(mut s, .Activate { id: memory }, draw, on)
-    assert s.sort == .Memory && s.down && s.rows[s.shown[0]].memory == 29
+    assert s.sort == .Memory && s.down && s.table.item(0) is .Some(top) && top.label == "p29"
     w.input_with(mut s, .Activate { id: memory }, draw, on)
-    assert !s.down && s.rows[s.shown[0]].memory == 0
+    assert !s.down && s.table.item(0) is .Some(top) && top.label == "p0"
 }
 
 test "every category can be selected and the total follows" {
@@ -80,7 +100,7 @@ test "every category can be selected and the total follows" {
     let w = open(s, mut sh)
     assert nanokeep.picked_total(s.lines) == (0, 0)
     for i in 0..s.lines.len() {
-        let button = ui.key("window").child("page").child("lines").child(s.lines[i].name).child("row").child("choose")
+        let button = page().child("lines").child(s.lines[i].name).child("line").child("row").child("pick").child("choose")
         w.input_with(mut s, .Activate { id: button }, draw, on)
         assert s.lines[i].picked
         assert nanokeep.picked_total(s.lines) == ((i + 1) * 1000, i + 1)
@@ -95,19 +115,25 @@ test "opening a category shows its largest items" {
     s.lines[0].count = 3
     let sh = ui.FakeShell {}
     let w = open(s, mut sh)
-    let caches = ui.key("window").child("page").child("lines").child("caches")
-    assert w.rect_of(caches.child("items")) is .None
-    w.input_with(mut s, .Activate { id: caches.child("row") }, draw, on)
+    let caches = page().child("lines").child("caches").child("line")
+    let items = caches.child("fold").child("open").child("viewport").child("body").child("items")
+    assert w.rect_of(items) is .None
+    // A click on the size, which lies over the row, opens it too.
+    let .Some(size) = w.rect_of(caches.child("row").child("size")) else { assert false; return }
+    w.input_with(mut s, .Down { x: size.x + 4.0, y: size.y + 4.0 }, draw, on)
+    w.input_with(mut s, .Up { x: size.x + 4.0, y: size.y + 4.0 }, draw, on)
     assert s.open == .Some(0)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    assert w.rect_of(caches.child("items").child("more")) is .Some(_)
+    assert w.rect_of(items.child("more")) is .Some(_)
+    w.input_with(mut s, .Activate { id: caches.child("fold").child("open").child("header").child("trigger") }, draw, on)
+    assert s.open is .None
 }
 
 test "the sidebar changes pages and a scan is not asked for twice" {
     let s = State {}
     let sh = ui.FakeShell {}
     let w = open(s, mut sh)
-    w.input_with(mut s, .Activate { id: ui.key("window").child("sidebar").child("cleanup") }, draw, on)
+    w.input_with(mut s, .Activate { id: ui.key("window").child("sidebar").child("pages").child("items").index(1) }, draw, on)
     assert s.page == .Cleanup
     s.ask = false
     s.scanning = true
@@ -119,12 +145,25 @@ test "the sidebar changes pages and a scan is not asked for twice" {
     assert s.ask
 }
 
+test "a theme is chosen from the list in the sidebar" {
+    let s = State {}
+    let sh = ui.FakeShell {}
+    let w = open(s, mut sh)
+    let select = ui.key("window").child("theme")
+    assert s.coats[s.coat].palette == .Blood
+    w.input_with(mut s, .Activate { id: select.child("field").child("control").child("action") }, draw, on)
+    settle(mut s, mut w, mut sh)
+    w.input_with(mut s, .Activate { id: select.child("place").child("panel").child("menu").child("rows").index(4) }, draw, on)
+    assert s.coats[s.coat].palette == .Paper && !s.theme().is_dark()
+}
+
 /// The Disk page once the example tree has been read.
 priv fn with_disk() -> State {
     let s = State { page: .Disk, home: "/Users/me" }
     s.start_disk()
     s.tree = nanokeep.disk.example()
     s.reading = false
+    s.look(0)
     s
 }
 
@@ -132,8 +171,7 @@ test "the disk map opens a folder where it is clicked and Up goes back" {
     let s = with_disk()
     let sh = ui.FakeShell {}
     let w = open(s, mut sh)
-    let map = ui.key("window").child("page").child("body").child("map")
-    let .Some(r) = w.rect_of(map) else { assert false; return }
+    let .Some(r) = w.rect_of(page().child("body").child("map")) else { assert false; return }
     let (mw, mh) = map_size(WIDTH, HEIGHT)
     assert r.w == mw && r.h == mh
     let c = nanokeep.disk.cells(s.tree, 0, mw, mh)[0]
@@ -153,17 +191,17 @@ test "choosing a file shows its folder and marks it" {
     let s = with_disk()
     let cmds: ui.Cmds<Msg> = ui.Cmds.new()
     update(mut s, .Find { text: "FILM" }, mut cmds)
-    assert s.hits.len() == 1
+    assert s.hits.nodes.len() == 1
     let sh = ui.FakeShell {}
     let w = open(s, mut sh)
-    let film = s.hits[0].node
-    update(mut s, .Look { node: film }, mut cmds)
+    let film = s.hits.nodes[0]
+    w.input_with(mut s, .Activate { id: page().child("body").child("largest").child("rows").child("rows").index(0) }, draw, on)
     assert s.marked == .Some(film) && s.focus == s.tree.parent(film)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     update(mut s, .Up, mut cmds)
     assert s.marked is .None && s.focus == s.tree.parent(film)
     update(mut s, .Look { node: 0 }, mut cmds)
-    assert s.focus == 0 && s.find.is_empty() && s.hits.is_empty()
+    assert s.focus == 0 && s.find.is_empty() && s.hits.nodes.is_empty()
 }
 
 test "the disk is read once until it is asked for again" {
