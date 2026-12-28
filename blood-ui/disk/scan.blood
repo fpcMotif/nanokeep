@@ -9,15 +9,13 @@ priv const MAX_WORKERS: u64 = 8
 priv const CHUNK: u64 = 256 * 1024
 /// The contents are in the cloud. To list the folder would download it.
 priv const DATALESS: u32 = 0x4000_0000
-/// Linux `statx` marks the root of a mount, even one on the same device.
-priv const MOUNT_ROOT: u64 = 0x2000
 
 /// What `getattrlistbulk(2)` must return for every entry of a folder, as bits of `<sys/attr.h>`.
 @repr(C) @derive(Copy) priv struct Want {
     groups: u16 = 5
     reserved: u16 = 0
-    /// Returned attributes, error, name, device, object type, modification time, flags and inode.
-    common: u32 = 0xA204_040B
+    /// Returned attributes, error, name, object type, flags and inode.
+    common: u32 = 0xA204_0009
     volume: u32 = 0
     /// Mount status.
     dir: u32 = 0x4
@@ -30,9 +28,9 @@ priv const MOUNT_ROOT: u64 = 0x2000
 /// Do not follow links, and allow the attributes in `Want.more`.
 priv const OPTIONS: u64 = 0x21
 
-/// Lists a folder with sizes and times, hundreds of entries per call.
+/// Lists a folder with sizes, hundreds of entries per call.
 pub shareable extern service Folder {
-    @target(os: "macos") priv fn read_some(fd: i32, mut want: Want, mut out: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
+    priv fn read_some(fd: i32, mut want: Want, mut out: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
 }
 
 /// One entry of a folder. Its name is `raw[name_at..name_end]`.
@@ -41,23 +39,16 @@ priv struct Entry {
     name_at: u64 = 0
     name_end: u64 = 0
     failed: bool = false
-    regular: bool = false
     dir: bool = false
     /// Something else is mounted here.
     mounted: bool = false
     flags: u32 = 0
-    device: u64 = 0
     ino: u64 = 0
     links: u32 = 1
     clone_id: u64 = 0
     clones: u32 = 0
     bytes: u64 = 0
-    modified: u32 = 0
-    nanos: u32 = 0
 }
-
-/// Another disk, or contents that listing would download.
-priv fn skip_entry(e: Entry) -> bool { e.mounted || (e.flags & DATALESS) != 0 }
 
 /// Decodes the entry at `at`: its length, five words that say which attributes follow, then those
 /// attributes in the order of their bits.
@@ -76,13 +67,7 @@ priv fn entry_at(raw: [u8], at: u64) -> Entry {
         e.name_end = e.name_at + std.bytes.load_u32_le(raw, q + 4).to_u64().saturating_sub(1)
         q += 8
     }
-    if (common & 0x2) != 0 { e.device = std.bytes.load_u32_le(raw, q).to_u64(); q += 4 }
-    if (common & 0x8) != 0 { let kind = std.bytes.load_u32_le(raw, q); e.regular = kind == 1; e.dir = kind == 2; q += 4 }
-    if (common & 0x400) != 0 {
-        e.modified = seconds(std.bytes.load_u64_le(raw, q).to_i64())
-        e.nanos = std.bytes.load_u32_le(raw, q + 8)
-        q += 16
-    }
+    if (common & 0x8) != 0 { e.dir = std.bytes.load_u32_le(raw, q) == 2; q += 4 }
     if (common & 0x4_0000) != 0 { e.flags = std.bytes.load_u32_le(raw, q); q += 4 }
     if (common & 0x200_0000) != 0 { e.ino = std.bytes.load_u64_le(raw, q); q += 8 }
     if (dir & 0x4) != 0 { e.mounted = std.bytes.load_u32_le(raw, q) != 0; q += 4 }
@@ -204,91 +189,31 @@ priv fn send(found: std.sync.Channel<News>, mut out: Batch) {
 /// Lists one folder into `out` and puts its subfolders on `mine`.
 priv fn Scan.list(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
     let me = Listed { id: job.id, loose: 0, files: 0, kids_at: out.kids.len().to_u32(), links_at: out.links.len().to_u32() }
-    s.list_unix(job, mut buf, mut me, mut mine, mut out)
+    try {
+        let dir = std.os.DirFd.open_path_bytes(job.path.view_of(), false)?
+        defer std.os.DirFd.close_quiet(move dir)
+        loop {
+            let want = Want {}
+            let n = { let into: [u8] = buf.slice_mut(0, CHUNK); Folder.read_some(dir.raw_fd(), mut want, mut into, OPTIONS)? }
+            if n <= 0 { break }
+            let raw: [u8] = buf.view_of()
+            let at: u64 = 0
+            for _ in 0..n.to_u64() {
+                let e = entry_at(raw, at)
+                at = e.end
+                if e.failed || e.name_end == e.name_at { me.denied = true; continue }
+                s.add_entry(job, e, raw[e.name_at..e.name_end], mut mine, mut out, mut me)
+            }
+        }
+    } catch { std.os.Errno { .. } => me.denied = true }
     me.kids_end = out.kids.len().to_u32()
     me.links_end = out.links.len().to_u32()
     out.listed.push(me)
 }
 
-priv fn Scan.list_unix(s: Scan, job: Work, mut buf: std.bytes.Bytes, mut me: Listed, mut mine: Vec<Work>, mut out: Batch) needs { std.os.Libc, Folder } {
-    try {
-        let dir = std.os.DirFd.open_path_bytes(job.path.view_of(), false)?
-        defer std.os.DirFd.close_quiet(move dir)
-        if std.os.target_os() == 1 {
-            loop {
-                let want = Want {}
-                let n = { let into: [u8] = buf.slice_mut(0, CHUNK); Folder.read_some(dir.raw_fd(), mut want, mut into, OPTIONS)? }
-                if n <= 0 { break }
-                let raw: [u8] = buf.view_of()
-                let at: u64 = 0
-                for _ in 0..n.to_u64() {
-                    let e = entry_at(raw, at)
-                    at = e.end
-                    if e.failed || e.name_end == e.name_at { me.denied = true; continue }
-                    s.add_entry(job, e, raw[e.name_at..e.name_end], mut mine, mut out, mut me)
-                }
-            }
-        } else if std.os.linux() {
-            s.list_linux(job, dir, mut buf, mut mine, mut out, mut me)?
-        } else {
-            me.denied = true
-        }
-    } catch { std.os.Errno { .. } => me.denied = true }
-}
-
-priv fn Scan.list_linux(s: Scan, job: Work, dir: std.os.DirFd, mut buf: std.bytes.Bytes, mut mine: Vec<Work>, mut out: Batch, mut me: Listed) needs { std.os.Libc } fails { std.os.Errno } {
-    let dev = std.sys.stat_dev(dir.borrow().fstat()?)
-    let cur = std.os.DirCursor.new()
-    loop {
-        let .Some(raw) = cur.next(dir, mut buf, CHUNK)? else { break }
-        let e = try { linux_entry(dir, dev, buf, raw)? } catch {
-            std.os.Errno { code } => {
-                // A name can disappear between reading the directory and statting it.
-                if code != std.os.ENOENT { me.denied = true }
-                continue
-            }
-        }
-        if e.mounted { me.skipped = true; continue }
-        s.add_entry(job, e, buf.view_range(raw.name_off, raw.name_off + raw.name_len), mut mine, mut out, mut me)
-    }
-}
-
-/// `STATX_ATTR_MOUNT_ROOT` also catches same-device bind mounts. Older kernels still let us
-/// reject a change of device. `statx` and `fstatat` both report allocated blocks in 512-byte units.
-priv fn linux_entry(dir: std.os.DirFd, dev: u64, buf: std.bytes.Bytes, raw: std.os.RawDirent) -> Entry needs { std.os.Libc } fails { std.os.Errno } {
-    let st = std.os.zero_statx()
-    let ok = try {
-        dir.statx_in(buf, raw.name_off, raw.name_len, std.os.AT_SYMLINK_NOFOLLOW | std.os.AT_STATX_DONT_SYNC, std.os.STATX_LITE_MTIME, mut st)?
-        true
-    } catch {
-        std.os.Errno { code } => {
-            if code != std.os.ENOSYS && code != std.os.EPERM { fail std.os.Errno { code } }
-            false
-        }
-    }
-    if ok {
-        let kind = st.mode & 0xF000
-        return Entry {
-            end: 0, regular: kind == 0x8000, dir: kind == 0x4000
-            mounted: st.dev() != dev || (st.attributes & MOUNT_ROOT) != 0
-            device: st.dev(), nanos: st.mtime_nsec, ino: st.ino, links: st.nlink, bytes: st.blocks * 512, modified: seconds(st.mtime_sec)
-        }
-    }
-    let fallback = std.sys.zero_stat()
-    dir.fstatat_in(buf, raw.name_off, raw.name_len, mut fallback, std.os.AT_SYMLINK_NOFOLLOW)?
-    let kind = std.sys.stat_mode(fallback) & 0xF000
-    Entry {
-        end: 0, regular: kind == 0x8000, dir: kind == 0x4000, mounted: std.sys.stat_dev(fallback) != dev
-        device: std.sys.stat_dev(fallback), nanos: std.sys.stat_mtime(fallback).nsec.to_u32()
-        ino: std.sys.stat_ino(fallback), links: std.num.min(std.sys.stat_nlink(fallback), 0xFFFF_FFFF).to_u32()
-        bytes: std.num.max(std.sys.stat_blocks(fallback), 0).to_u64() * 512, modified: seconds(std.sys.stat_mtime(fallback).sec)
-    }
-}
-
-priv fn seconds(time: i64) -> u32 { std.num.clamp(time, 0, 0xFFFF_FFFF).to_u32() }
-
 priv fn Scan.add_entry(s: Scan, job: Work, e: Entry, name: [u8], mut mine: Vec<Work>, mut out: Batch, mut me: Listed) {
-    if skip_entry(e) {
+    // Another disk, or contents that listing would download.
+    if e.mounted || (e.flags & DATALESS) != 0 {
         me.skipped = true
         if e.dir { return }
     }
