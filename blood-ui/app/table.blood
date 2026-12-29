@@ -19,7 +19,7 @@ pub struct Proc {
 }
 
 pub fn columns() -> Vec<Column> {
-    [.Name, .Cpu, .Memory, .Threads, .Disk, .Time, .Pid, .User]
+    [.Name, .Pid, .User, .Threads, .Time, .Disk, .Cpu, .Memory]
 }
 
 pub fn Column.title(c: Column) -> str {
@@ -87,29 +87,10 @@ pub fn Proc.cell(p: Proc, c: Column) -> str {
     }
 }
 
-priv fn lower(s: str) -> str {
-    let out = std.bytes.Bytes.new()
-    for b in std.bytes.of_str(s) { out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b }) }
-    out.to_str() catch { std.Malformed { .. } => s.clone() }
-}
-
 priv fn by_f64(a: f64, b: f64) -> Ordering {
     if a < b { return .Less }
     if a > b { return .Greater }
     .Equal
-}
-
-priv fn compare(a: Proc, b: Proc, c: Column) -> Ordering {
-    match c {
-        .Name => lower(a.name).cmp(lower(b.name))
-        .Cpu => by_f64(a.cpu, b.cpu)
-        .Memory => a.memory.cmp(b.memory)
-        .Threads => a.threads.cmp(b.threads)
-        .Disk => by_f64(a.disk_rate, b.disk_rate)
-        .Time => a.cpu_ns.cmp(b.cpu_ns)
-        .Pid => a.pid.cmp(b.pid)
-        .User => a.user.cmp(b.user)
-    }
 }
 
 priv fn flip(o: Ordering) -> Ordering {
@@ -121,7 +102,8 @@ priv fn flip(o: Ordering) -> Ordering {
 }
 
 pub fn visible(rows: [Proc], show: Show, query: str, sort: Column, down: bool, me: u32) -> Vec<u64> {
-    let wanted = lower(query.trim())
+    let wanted = std.text.ascii_lower_str(query.trim())
+    let names: Vec<str> = if sort == .Name || !wanted.is_empty() { [std.text.ascii_lower_str(p.name) for p in rows] } else { [] }
     let out: Vec<u64> = []
     for i in 0..rows.len() {
         let kept = match show {
@@ -131,13 +113,24 @@ pub fn visible(rows: [Proc], show: Show, query: str, sort: Column, down: bool, m
             .System => rows[i].uid != me
         }
         if !kept { continue }
-        if !wanted.is_empty() && !lower(rows[i].name).contains(wanted) && "${rows[i].pid}" != wanted { continue }
+        if !wanted.is_empty() && !names[i].contains(wanted) && "${rows[i].pid}" != wanted { continue }
         out.push(i)
     }
-    out.sort_by { a, b =>
-        let first = compare(rows[a], rows[b], sort)
+    out.sort_unstable_by { a, b =>
+        let x = rows[a]
+        let y = rows[b]
+        let first = match sort {
+            .Name => names[a].cmp(names[b])
+            .Cpu => by_f64(x.cpu, y.cpu)
+            .Memory => x.memory.cmp(y.memory)
+            .Threads => x.threads.cmp(y.threads)
+            .Disk => by_f64(x.disk_rate, y.disk_rate)
+            .Time => x.cpu_ns.cmp(y.cpu_ns)
+            .Pid => x.pid.cmp(y.pid)
+            .User => x.user.cmp(y.user)
+        }
         let turned = if down { flip(first) } else { first }
-        if turned is .Equal { rows[a].pid.cmp(rows[b].pid) } else { turned }
+        if turned is .Equal { x.pid.cmp(y.pid) } else { turned }
     }
     out
 }
