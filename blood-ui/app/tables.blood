@@ -1,0 +1,91 @@
+namespace nanokeep.app
+
+@derive(Copy, Eq) pub struct Look { pub show: Show = .Mine, pub sort: Column = .Memory, pub down: bool = true }
+
+pub fn Look.sorted(l: Look, by: Column) -> Look {
+    Look { show: l.show, sort: by, down: if l.sort == by { !l.down } else { by.starts_down() } }
+}
+
+priv fn Look.clicks(l: Look) -> Vec<Look> {
+    let out: Vec<Look> = [l.sorted(c) for c in COLUMNS]
+    for show in SHOWS { if show != l.show { out.push(Look { show, ..l }) } }
+    out
+}
+
+pub fn Proc.item(p: Proc) -> hero.Item {
+    let cells: Vec<str> = [p.cell(c) for c in COLUMNS[1..COLUMNS.len]]
+    hero.Item { key: p.cell(.Pid), label: ui.tokens.fit(p.name, 40, .Middle), cells, status: if p.memory > 1_000_000_000 { .Some(.Warning) } else { .None } }
+}
+
+pub struct Tables {
+    pub now: hero.Collection = hero.Collection.new([], .Single)
+    priv look: Look = Look {}
+    priv looks: Vec<Look> = []
+    priv ready: Vec<hero.Collection> = []
+    priv items: Vec<hero.Item> = []
+    priv focus: Option<hero.ListEvent> = .None
+}
+
+pub fn Tables.fill(mut t: Tables, rows: [Proc], look: Look, query: str, me: u32, keep: bool) {
+    let offset = if keep { t.now.scroll_offset() } else { 0.0 }
+    let active: Option<u64> = if keep { t.now.active() } else { .None }
+    let selected = std.mem.replace(mut t.now.selected, hero.core.SelectedKeys.new())
+    t.items = [p.item() for p in rows]
+    t.look = look
+    t.looks.clear()
+    t.now.replace(t.pick(rows, look, query, me))
+    let alive = t.items.any { row => selected.contains(row.key) }
+    if alive { t.now.selected = move selected }
+    let quiet: ui.Cmds<bool> = ui.Cmds.new()
+    if active is .Some(index) { let _ = t.now.apply(.Navigate { index, target: ui.Id.none(), offset }, mut quiet) }
+    t.place(offset)
+}
+
+pub fn Tables.ahead(mut t: Tables, rows: [Proc], look: Look, query: str, me: u32) -> bool {
+    for next in look.clicks() {
+        if t.looks.contains(next) { continue }
+        let _ = t.prepare(rows, next, look, query, me)
+        return true
+    }
+    false
+}
+
+pub fn Tables.turn(mut t: Tables, rows: [Proc], look: Look, query: str, me: u32) {
+    if look != t.look {
+        let found = t.looks.find_index { l => l == look }
+        let at = found ?? t.prepare(rows, look, look, query, me)
+        std.mem.swap(mut t.now, mut t.ready[at])
+        std.mem.swap(mut t.now.selected, mut t.ready[at].selected)
+        std.mem.swap(mut t.look, mut t.looks[at])
+    }
+    t.place(0.0)
+}
+
+pub fn Tables.apply<Msg>(mut t: Tables, event: hero.ListEvent, mut cmds: ui.Cmds<Msg>) -> bool {
+    match event {
+        .Focus { .. } => { t.focus = .Some(event) }
+        .Navigate { index, .. } => { t.focus = .Some(.Focus { index }) }
+        _ => {}
+    }
+    t.now.apply(event, mut cmds)
+}
+
+priv fn Tables.pick(t: Tables, rows: [Proc], look: Look, query: str, me: u32) -> Vec<hero.Item> {
+    [t.items[i].clone() for i in visible(rows, look.show, query, look.sort, look.down, me)]
+}
+
+priv fn Tables.prepare(mut t: Tables, rows: [Proc], look: Look, from: Look, query: str, me: u32) -> u64 {
+    let wanted = from.clicks()
+    let spare = t.looks.find_index { l => !wanted.contains(l) }
+    let at = spare ?? t.looks.len()
+    let items = t.pick(rows, look, query, me)
+    if at < t.looks.len() { t.looks[at] = look } else { t.looks.push(look) }
+    if at < t.ready.len() { t.ready[at].replace(move items) } else { t.ready.push(hero.Collection.new(move items, .Single)) }
+    at
+}
+
+priv fn Tables.place(mut t: Tables, offset: f32) {
+    let quiet: ui.Cmds<bool> = ui.Cmds.new()
+    let _ = t.now.apply(.Scroll { offset }, mut quiet)
+    if t.focus is .Some(event) { let _ = t.now.apply(event, mut quiet) }
+}

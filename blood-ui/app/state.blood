@@ -2,15 +2,7 @@ namespace nanokeep.app
 
 @derive(Copy, Eq) pub enum Page { Processes, Cleanup, Disk }
 
-priv fn pages() -> Vec<Page> { [.Processes, .Cleanup, .Disk] }
-
-pub fn Page.index(p: Page) -> u64 {
-    match p {
-        .Processes => 0
-        .Cleanup => 1
-        .Disk => 2
-    }
-}
+const PAGES: [Page; 3] = [.Processes, .Cleanup, .Disk]
 
 pub enum Msg {
     /// A worker has something.
@@ -46,11 +38,9 @@ pub struct State {
     pub picker: hero.PickerState = theme_picker()
     pub me: u32 = 0
     pub rows: Vec<Proc> = []
-    pub table: hero.Collection = hero.Collection.new([], .Single)
-    pub sort: Column = .Memory
-    pub down: bool = true
-    pub show: Show = .Mine
+    pub look: Look = Look {}
     pub query: str = ""
+    pub tables: Tables = Tables {}
     /// The processes should be read now, without waiting for the next time.
     pub due: bool = true
     pub rang: bool = false
@@ -92,17 +82,6 @@ pub struct State {
     pub hits: Listing = Listing {}
 }
 
-priv fn shows() -> Vec<Show> { [.All, .Apps, .Mine, .System] }
-
-pub fn show_index(show: Show) -> u64 {
-    match show {
-        .All => 0
-        .Apps => 1
-        .Mine => 2
-        .System => 3
-    }
-}
-
 priv fn coats() -> Vec<Coat> {
     let out: Vec<Coat> = []
     for p in palettes() { out.push(p.coat()) }
@@ -124,16 +103,8 @@ pub fn State.wear(mut s: State, p: Palette) {
     let _ = s.picker.data.selected.activate(p.title(), .Single, .Replace, true)
 }
 
-pub fn State.refresh(mut s: State) {
-    let items: Vec<hero.Item> = []
-    for i in visible(s.rows, s.show, s.query, s.sort, s.down, s.me) {
-        let p = s.rows[i]
-        let cells: Vec<str> = []
-        for c in columns() { if c != .Name { cells.push(p.cell(c)) } }
-        items.push(hero.Item { key: "${p.pid}", label: ui.tokens.fit(p.name, 40, .Middle), cells })
-    }
-    s.table.replace(move items)
-}
+/// Makes the process table from the rows. `keep` leaves it scrolled to where it is.
+pub fn State.fill(mut s: State, keep: bool) { s.tables.fill(s.rows, s.look, s.query, s.me, keep) }
 
 /// The scanner was asked.
 pub fn State.start_scan(mut s: State) {
@@ -166,7 +137,7 @@ pub fn State.take(mut s: State, move found: nanokeep.Found) -> bool {
 /// Makes one more thing ready that a click may ask for. False when there is nothing left to do.
 pub fn State.ahead(mut s: State) -> bool {
     match s.page {
-        .Processes => false
+        .Processes => s.focused && s.tables.ahead(s.rows, s.look, s.query, s.me)
         .Cleanup => false
         .Disk => s.next_place()
     }
@@ -189,25 +160,23 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Go { to } => {
-            s.page = pages()[to.focus(mut cmds)]
+            s.page = PAGES[to.focus(mut cmds)]
             s.due = true
         }
         .Theme { event } => { if s.picker.apply(event, mut cmds) is .Some(i) { s.coat = i } }
         .Pick { to } => {
-            s.show = shows()[to.focus(mut cmds)]
-            s.refresh()
+            s.look.show = SHOWS[to.focus(mut cmds)]
+            s.tables.turn(s.rows, s.look, s.query, s.me)
         }
         .Query { text } => {
             s.query = move text
-            s.refresh()
+            s.fill(false)
         }
         .List { event } => {
             if event is .Sort(i) {
-                let by = columns()[i]
-                s.down = if s.sort == by { !s.down } else { by.starts_down() }
-                s.sort = by
-                s.refresh()
-            } else { let _ = s.table.apply(event, mut cmds) }
+                s.look = s.look.sorted(COLUMNS[i])
+                s.tables.turn(s.rows, s.look, s.query, s.me)
+            } else { let _ = s.tables.apply(event, mut cmds) }
         }
         .Choose { at } => { if at < s.lines.len() { s.lines[at].picked = !s.lines[at].picked } }
         .Open { at } => { s.open = if s.open == .Some(at) { .None } else { .Some(at) } }

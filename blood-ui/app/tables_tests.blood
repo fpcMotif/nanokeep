@@ -1,0 +1,253 @@
+namespace nanokeep.app
+
+priv fn crowd(n: u64, round: u64) -> Vec<Proc> {
+    let out: Vec<Proc> = []
+    for i in 0..n {
+        let kind = if i % 2 == 0 { "App" } else { "tool" }
+        out.push(Proc {
+            pid: (i + 100).to_i32(), uid: if i % 3 == 0 { 0 } else { 501 }, name: "$kind ${i * 7 % 10}", user: if i % 3 == 0 { "root" } else { "me" }
+            bundled: i % 4 == 1, known: i % 5 != 0, cpu: ((i * 13 + round) % 17).to_f64(), memory: i * 37 % 101 * 20_000_000
+            threads: i * 5 % 9 + 1, disk_rate: (i % 6 * 900).to_f64(), cpu_ns: (i * 31 % 23 + round) * 10_000_000
+        })
+    }
+    out
+}
+
+priv fn wanted(rows: [Proc], l: Look, query: str) -> Vec<str> { ["${rows[i].pid}" for i in visible(rows, l.show, query, l.sort, l.down, 501)] }
+
+priv fn keys(t: Tables) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..t.now.len() { if t.now.source(i) is .Some(at) && t.now.item(at) is .Some(row) { out.push(row.key.clone()) } }
+    out
+}
+
+priv fn clicks(l: Look) -> Vec<Look> {
+    let out: Vec<Look> = []
+    for c in COLUMNS { out.push(l.sorted(c)) }
+    for show in SHOWS { if show != l.show { out.push(Look { show, ..l }) } }
+    out
+}
+
+priv fn all_looks() -> Vec<Look> {
+    let out: Vec<Look> = []
+    for show in SHOWS { for sort in COLUMNS { for down in [true, false] { out.push(Look { show, sort, down }) } } }
+    out
+}
+
+priv fn filled(rows: [Proc], look: Look, query: str) -> Tables {
+    let t = Tables {}
+    t.fill(rows, look, query, 501, false)
+    while t.ahead(rows, look, query, 501) {}
+    t
+}
+
+test "a click on a header turns the same column around or starts another one its own way" {
+    let l = Look {}
+    assert l == Look { show: .Mine, sort: .Memory, down: true }
+    assert l.sorted(.Memory) == Look { show: .Mine, sort: .Memory, down: false }
+    assert l.sorted(.Memory).sorted(.Memory) == l
+    assert l.sorted(.Name) == Look { show: .Mine, sort: .Name, down: false }
+    assert l.sorted(.Name).sorted(.Cpu) == Look { show: .Mine, sort: .Cpu, down: true }
+}
+
+test "every look shows the rows of visible() in the same order" {
+    let rows = crowd(60, 0)
+    for l in all_looks() {
+        let t = Tables {}
+        t.fill(rows, l, "", 501, false)
+        assert keys(t) == wanted(rows, l, "")
+        let other = filled(rows, Look {}, "")
+        other.turn(rows, l, "", 501)
+        assert keys(other) == wanted(rows, l, "")
+    }
+}
+
+test "a click that was prepared allocates nothing" {
+    let rows = crowd(30, 0)
+    for l in all_looks() {
+        for next in clicks(l) {
+            let t = filled(rows, l, "")
+            let before = std.perf.heap_allocs()
+            t.turn(rows, next, "", 501)
+            assert std.perf.heap_allocs() == before
+            assert keys(t) == wanted(rows, next, "")
+        }
+    }
+}
+
+test "a long row of clicks finds every table ready and the last one is still there" {
+    let rows = crowd(30, 0)
+    let l = Look {}
+    let t = filled(rows, l, "")
+    for step in 0..60 {
+        let last = l
+        l = clicks(l)[step * 7 % 11]
+        let returns = clicks(l).contains(last)
+        let before = std.perf.heap_allocs()
+        t.turn(rows, l, "", 501)
+        if returns {
+            t.turn(rows, last, "", 501)
+            t.turn(rows, l, "", 501)
+        }
+        assert std.perf.heap_allocs() == before
+        assert keys(t) == wanted(rows, l, "")
+        let built: u64 = 0
+        while t.ahead(rows, l, "", 501) { built += 1 }
+        assert built <= 10
+    }
+}
+
+priv fn only(t: Tables, key: str) -> bool { t.now.selected.len() == 1 && t.now.selected.contains(key) }
+
+test "the selected process stays selected through samples, clicks and a filter that hides it" {
+    let rows = crowd(60, 0)
+    let l = Look {}
+    let t = filled(rows, l, "")
+    let quiet: ui.Cmds<bool> = ui.Cmds.new()
+    assert t.apply(.Pick { index: 3 }, mut quiet)
+    let key = keys(t)[3].clone()
+    t.turn(rows, l.sorted(.Name), "", 501)
+    assert keys(t).contains(key) && only(t, key)
+    let hidden = Look { show: .System, ..l.sorted(.Name) }
+    t.turn(rows, hidden, "", 501)
+    assert !keys(t).contains(key) && only(t, key)
+    t.fill(crowd(60, 1), hidden, "", 501, true)
+    assert only(t, key)
+    t.fill(rows, l, "nothing at all", 501, false)
+    assert t.now.len() == 0 && only(t, key)
+    t.fill(rows, l, "", 501, false)
+    assert keys(t)[3] == key && only(t, key)
+    assert t.apply(.Pick { index: 3 }, mut quiet) && t.now.selected.len() == 0
+}
+
+test "a selected process that ended is no longer selected" {
+    let rows = crowd(60, 0)
+    let t = filled(rows, Look {}, "")
+    let quiet: ui.Cmds<bool> = ui.Cmds.new()
+    assert t.apply(.Pick { index: 3 }, mut quiet)
+    let key = keys(t)[3].clone()
+    let left: Vec<Proc> = []
+    for p in rows { if "${p.pid}" != key { left.push(p.clone()) } }
+    t.fill(left, Look {}, "", 501, true)
+    assert t.now.selected.len() == 0
+}
+
+test "a new sample keeps the place, a new search and a click start at the top" {
+    let l = Look {}
+    let t = filled(crowd(60, 0), l, "")
+    let quiet: ui.Cmds<bool> = ui.Cmds.new()
+    let _ = t.apply(.Scroll { offset: 120.0 }, mut quiet)
+    t.fill(crowd(60, 1), l, "", 501, true)
+    assert t.now.scroll_offset() == 120.0 && t.now.active() is .None
+    let _ = t.apply(.Navigate { index: 7, target: ui.Id.none(), offset: 96.0 }, mut quiet)
+    t.fill(crowd(60, 2), l, "", 501, true)
+    assert t.now.scroll_offset() == 96.0 && t.now.active() == .Some(7)
+    t.fill(crowd(60, 2), l, "tool", 501, false)
+    assert t.now.scroll_offset() == 0.0 && t.now.active() is .None
+    let _ = t.apply(.Scroll { offset: 120.0 }, mut quiet)
+    t.turn(crowd(60, 2), l.sorted(.Name), "tool", 501)
+    assert t.now.scroll_offset() == 0.0
+    let _ = t.apply(.Scroll { offset: 72.0 }, mut quiet)
+    t.turn(crowd(60, 2), l, "tool", 501)
+    assert t.now.scroll_offset() == 0.0
+}
+
+test "a search text applies to all tables" {
+    let rows = crowd(60, 0)
+    let l = Look { show: .All }
+    for next in clicks(l) {
+        let t = filled(rows, l, " TOOL ")
+        assert keys(t) == wanted(rows, l, "tool") && t.now.len() == 30
+        t.turn(rows, next, " TOOL ", 501)
+        assert keys(t) == wanted(rows, next, "tool") && t.now.len() <= 30
+    }
+}
+
+test "a table without rows works" {
+    for rows in [crowd(0, 0), crowd(20, 0)] {
+        let t = Tables {}
+        t.fill(rows, Look {}, "nothing at all", 501, true)
+        while t.ahead(rows, Look {}, "nothing at all", 501) {}
+        for next in clicks(Look {}) { t.turn(rows, next, "nothing at all", 501) }
+        let quiet: ui.Cmds<bool> = ui.Cmds.new()
+        assert !t.apply(.Pick { index: 0 }, mut quiet)
+        assert t.now.len() == 0 && t.now.total() == 0
+    }
+}
+
+priv fn shows_texts(t: Tables, rows: [Proc]) -> bool {
+    for i in 0..t.now.len() {
+        let .Some(row) = t.now.item(i) else { return false }
+        for p in rows { if "${p.pid}" == row.key && p.item() != row { return false } }
+    }
+    true
+}
+
+test "a new sample is on every table, also on those that were ready before it" {
+    let old = crowd(60, 0)
+    let rows = crowd(50, 3)
+    let l = Look {}
+    for next in clicks(l) {
+        let t = filled(old, l, "")
+        assert shows_texts(t, old) && !shows_texts(t, rows)
+        t.fill(rows, l, "", 501, true)
+        assert keys(t) == wanted(rows, l, "") && shows_texts(t, rows)
+        let ready = filled(old, l, "")
+        ready.fill(rows, l, "", 501, true)
+        while ready.ahead(rows, l, "", 501) {}
+        t.turn(rows, next, "", 501)
+        ready.turn(rows, next, "", 501)
+        assert keys(t) == wanted(rows, next, "") && shows_texts(t, rows)
+        assert keys(ready) == wanted(rows, next, "") && shows_texts(ready, rows)
+    }
+}
+
+priv fn draw_tables(t: Tables, mut v: ui.View<hero.ListEvent>) {
+    let heads: Vec<hero.TableColumn> = []
+    for c in COLUMNS { heads.push(hero.TableColumn { title: c.title() }) }
+    hero.table(mut v, "table", t.now, heads, hero.theme.Theme.dark(), hero.ListBox { rows: 8 }) { e => e }
+}
+
+priv fn on_tables(mut t: Tables, move e: hero.ListEvent, move cmds: ui.Cmds<hero.ListEvent>) -> ui.Cmds<hero.ListEvent> {
+    let c = move cmds
+    let _ = t.apply(e, mut c)
+    c
+}
+
+test "the keyboard focus stays where it was through a sample and a click" {
+    let rows = crowd(60, 0)
+    let l = Look {}
+    let t = filled(rows, l, "")
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<hero.ListEvent>(2048, 900.0, 400.0)
+    let _ = w.step_with(t, mut sh, ui.OutlineText {}, draw_tables)
+    let head = ui.key("table").child("head").index(4)
+    let row = ui.key("table").child("surface").child("body").child("rows").index(2)
+    assert w.rect_of(row) is .Some(_) && w.rect_of(row.child("line")) is .None && w.rect_of(head.child("cell")) is .None
+    w.input_with(mut t, .Focus(row), draw_tables, on_tables)
+    t.fill(crowd(60, 1), l, "", 501, true)
+    w.invalidate()
+    let _ = w.step_with(t, mut sh, ui.OutlineText {}, draw_tables)
+    assert w.rect_of(row.child("line")) is .Some(_)
+    w.input_with(mut t, .Focus(head), draw_tables, on_tables)
+    t.fill(rows, l, "", 501, true)
+    w.invalidate()
+    let _ = w.step_with(t, mut sh, ui.OutlineText {}, draw_tables)
+    assert w.rect_of(head.child("cell")) is .Some(_)
+    t.turn(rows, l.sorted(.Time), "", 501)
+    w.invalidate()
+    let _ = w.step_with(t, mut sh, ui.OutlineText {}, draw_tables)
+    assert w.rect_of(head.child("cell")) is .Some(_)
+}
+
+test "a row has the texts of its columns, and a badge above 1 GB" {
+    let p = Proc { pid: 7, uid: 501, name: "Zed", user: "me", known: true, cpu: 12.34, memory: 1_500_000_000, threads: 4, disk_rate: 2048.0, cpu_ns: 61_230_000_000 }
+    let row = p.item()
+    assert COLUMNS == [.Name, .Pid, .User, .Threads, .Time, .Disk, .Cpu, .Memory]
+    assert row.key == "7" && row.label == "Zed" && row.status == .Some(.Warning)
+    assert row.cells == ["7", "me", "4", "1:01.23", "2.0 KB/s", "12.3", "1.5 GB"]
+    assert Proc { memory: 1_000_000_000, ..p }.item().status is .None
+    let secret = Proc { pid: 8, name: "a system helper with a name that no column can show in full", user: "root" }.item()
+    assert secret.cells == ["8", "root", "–", "–", "–", "–", "–"] && secret.status is .None
+    assert ui.tokens.str_width_with(secret.label, .Unicode) == 40 && secret.label.starts_with("a system") && secret.label.ends_with("in full")
+}

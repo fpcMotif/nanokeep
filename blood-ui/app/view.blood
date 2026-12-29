@@ -9,7 +9,6 @@ const FOOT: f32 = 12.0
 const HEAD: f32 = 46.0
 const GAP: f32 = 8.0
 const EDGE: f32 = 16.0
-const BIG_MEMORY: u64 = 1_000_000_000
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let t = s.theme()
@@ -17,7 +16,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         let side = v.style(ui.Style { bg: .Some(hero.ink(t.surface_secondary)) })
         v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, style: side, pad: ui.Insets { left: 10.0, top: 44.0, right: 10.0, bottom: 10.0 } }) { mut v =>
             let pages = [hero.Item { key: "processes", label: "Processes" }, hero.Item { key: "cleanup", label: "Cleanup" }, hero.Item { key: "disk", label: "Disk" }]
-            hero.tabs(mut v, "pages", pages, s.page.index(), t, hero.Tabs { orientation: .Vertical, secondary: true, item_width: SIDEBAR - 20.0 }) { to => Msg.Go { to } }
+            hero.tabs(mut v, "pages", pages, PAGES.find_index { p => p == s.page } ?? 0, t, hero.Tabs { orientation: .Vertical, secondary: true, item_width: SIDEBAR - 20.0 }) { to => Msg.Go { to } }
         }
         v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: SIDEBAR + EDGE, top: TITLE_BAR, right: EDGE, bottom: FOOT }, gap: GAP }) { mut v =>
             match s.page {
@@ -75,22 +74,22 @@ priv fn column_width(c: Column) -> ui.Sizing {
 
 priv fn processes(s: State, mut v: ui.View<Msg>) {
     let t = s.theme()
-    bar(mut v, t, "Processes", "${s.table.len()} shown · ${s.rows.len()} in all") { mut v =>
+    bar(mut v, t, "Processes", "${s.tables.now.len()} shown · ${s.rows.len()} in all") { mut v =>
         hero.input(mut v, "search", "Search processes", s.query, t, hero.Input { width: .Fixed { pt: 200.0 }, size: .Sm, icon: .Some(.Search) }) { move text => Msg.Query { text: move text } }
         let kinds = [hero.Item { key: "all", label: "All" }, hero.Item { key: "apps", label: "Apps" }, hero.Item { key: "mine", label: "Mine" }, hero.Item { key: "system", label: "System" }]
-        hero.tabs(mut v, "show", kinds, show_index(s.show), t, hero.Tabs { size: .Sm }) { to => Msg.Pick { to } }
+        hero.tabs(mut v, "show", kinds, SHOWS.find_index { show => show == s.look.show } ?? 0, t, hero.Tabs { size: .Sm }) { to => Msg.Pick { to } }
     }
-    if s.table.len() == 0 {
+    if s.tables.now.len() == 0 {
         let title = if s.rows.is_empty() { "Reading processes…" } else { "No process matches." }
         hero.empty_state(mut v, "none", t, hero.EmptyState { title: title.clone(), icon: .Some(.Activity) }) { mut _v => () }
         return
     }
     let heads: Vec<hero.TableColumn> = []
-    for c in columns() {
-        let arrow = if s.sort != c { "" } else if s.down { " ↓" } else { " ↑" }
+    for c in COLUMNS {
+        let arrow = if s.look.sort != c { "" } else if s.look.down { " ↓" } else { " ↑" }
         heads.push(hero.TableColumn { title: "${c.title()}${arrow}", width: column_width(c) })
     }
     let room = table_height(v.height()) - TABLE_HEAD
     let rows = std.num.max((room / ROW).to_u64(), 1)
-    hero.table(mut v, "rows", s.table, heads, s.coats[s.coat].table, hero.ListBox { rows, row_height: room / rows.to_f32(), checkmarks: false }) { event => Msg.List { event } }
+    hero.table(mut v, "rows", s.tables.now, heads, s.coats[s.coat].table, hero.ListBox { rows, row_height: room / rows.to_f32(), checkmarks: false }) { event => Msg.List { event } }
 }

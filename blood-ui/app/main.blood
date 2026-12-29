@@ -46,7 +46,7 @@ priv fn window(mut s: State, posed: bool, theme_file: str,
         }
         while rows.try_recv() is .Ok(one) {
             s.rows = move one
-            s.refresh()
+            s.fill(true)
         }
         while found.try_recv() is .Ok(one) { let _ = s.take(move one) }
         while news.try_recv() is .Ok(one) { s.hear(move one) }

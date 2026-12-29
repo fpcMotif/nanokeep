@@ -18,9 +18,9 @@ pub struct Proc {
     pub cpu_ns: u64 = 0
 }
 
-pub fn columns() -> Vec<Column> {
-    [.Name, .Pid, .User, .Threads, .Time, .Disk, .Cpu, .Memory]
-}
+pub const COLUMNS: [Column; 8] = [.Name, .Pid, .User, .Threads, .Time, .Disk, .Cpu, .Memory]
+
+pub const SHOWS: [Show; 4] = [.All, .Apps, .Mine, .System]
 
 pub fn Column.title(c: Column) -> str {
     match c {

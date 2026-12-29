@@ -4,11 +4,11 @@ priv fn page() -> ui.Id { ui.key("window").child("page") }
 priv fn process_row(i: u64) -> ui.Id { page().child("rows").child("surface").child("body").child("rows").index(i) }
 
 priv fn many(n: u64) -> State {
-    let s = State { me: 501, show: .All, sort: .Pid, down: false }
+    let s = State { me: 501, look: Look { show: .All, sort: .Pid, down: false } }
     for i in 0..n {
         s.rows.push(Proc { pid: (i + 1).to_i32(), uid: 501, name: "p$i", user: "me", bundled: false, known: true, cpu: 0.0, memory: i, threads: 1, disk_rate: 0.0, cpu_ns: 0 })
     }
-    s.refresh()
+    s.fill(false)
     s
 }
 
@@ -55,14 +55,14 @@ test "scrolling moves the list and stops at both ends" {
     // Ten rows of 24 points fit.
     let w = open_tall(s, mut sh, 240.0 + HEIGHT - table_height(HEIGHT) + TABLE_HEAD)
     w.input_with(mut s, .Wheel { x: 600.0, y: 200.0, dy: -50.0 }, draw, on)
-    assert s.table.scroll_offset() == 0.0
+    assert s.tables.now.scroll_offset() == 0.0
     w.input_with(mut s, .Wheel { x: 600.0, y: 200.0, dy: 60.0 }, draw, on)
-    assert s.table.scroll_offset() == 60.0
+    assert s.tables.now.scroll_offset() == 60.0
     w.input_with(mut s, .Wheel { x: 600.0, y: 200.0, dy: 1.0e9 }, draw, on)
-    assert s.table.scroll_offset() == 2160.0
+    assert s.tables.now.scroll_offset() == 2160.0
     let cmds: ui.Cmds<Msg> = ui.Cmds.new()
     update(mut s, .Query { text: "p1" }, mut cmds)
-    assert s.table.scroll_offset() == 0.0 && s.table.len() == 11
+    assert s.tables.now.scroll_offset() == 0.0 && s.tables.now.len() == 11
 }
 
 test "the wheel over the list scrolls it" {
@@ -70,7 +70,7 @@ test "the wheel over the list scrolls it" {
     let sh = ui.FakeShell {}
     let w = open(s, mut sh)
     w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: 240.0 }, draw, on)
-    assert s.table.scroll_offset() == 240.0
+    assert s.tables.now.scroll_offset() == 240.0
 }
 
 test "clicking a column sorts by it and clicking again turns it around" {
@@ -78,12 +78,12 @@ test "clicking a column sorts by it and clicking again turns it around" {
     let sh = ui.FakeShell {}
     let w = open(s, mut sh)
     let at: u64 = 0
-    while columns()[at] != .Memory { at += 1 }
+    while COLUMNS[at] != .Memory { at += 1 }
     let memory = page().child("rows").child("head").index(at)
     w.input_with(mut s, .Activate { id: memory }, draw, on)
-    assert s.sort == .Memory && s.down && s.table.item(0) is .Some(top) && top.label == "p29"
+    assert s.look.sort == .Memory && s.look.down && s.tables.now.item(0) is .Some(top) && top.label == "p29"
     w.input_with(mut s, .Activate { id: memory }, draw, on)
-    assert !s.down && s.table.item(0) is .Some(top) && top.label == "p0"
+    assert !s.look.down && s.tables.now.item(0) is .Some(top) && top.label == "p0"
 }
 
 test "every category can be selected and the total follows" {
