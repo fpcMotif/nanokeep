@@ -2,18 +2,14 @@ namespace nanokeep
 
 const SESSION_DEPTH: u64 = 4
 
-pub struct Candidate {
-    pub root: Root,
-    pub repo: Option<str>,
-}
-
+@derive(std.Json)
 pub struct Skipped {
     pub path: str,
     pub why: str,
 }
 
 pub struct Gathered {
-    pub found: Vec<Candidate>,
+    pub found: Vec<Item>,
     pub skipped: Vec<Skipped>,
     pub denied: bool,
 }
@@ -26,14 +22,19 @@ pub fn Gathered.skip(mut g: Gathered, path: str, why: str) {
     g.skipped.push(Skipped { path: path.clone(), why: why.clone() })
 }
 
+pub fn Gathered.append(mut g: Gathered, move more: Gathered) {
+    g.found.append_move(more.found)
+    g.skipped.append_move(more.skipped)
+    if more.denied { g.denied = true }
+}
+
 priv fn Gathered.unread(mut g: Gathered, path: str, code: i32) {
     if code == std.os.ENOENT { return }
     if code == std.os.EACCES || code == std.os.EPERM {
         g.denied = true
         return
     }
-    let why = os_error(code)
-    g.skip(path, "could not be read: $why")
+    g.skip(path, "could not be read: ${os_error(code)}")
 }
 
 priv struct Opened {
@@ -43,7 +44,7 @@ priv struct Opened {
 
 priv fn open_source(path: str, mut g: Gathered) -> Option<Opened> needs { std.os.Libc } {
     try {
-        let st = lstat(path)?
+        let st = std.os.lstat(path)?
         if is_link(st) {
             g.skip(path, "is a symbolic link")
             return .None
@@ -63,24 +64,24 @@ priv fn open_source(path: str, mut g: Gathered) -> Option<Opened> needs { std.os
     }
 }
 
-priv fn children_of(path: str, keep: Keep, guarded: bool, mut g: Gathered) needs { std.os.Libc } {
+priv fn children_of(path: str, keep: Keep, guarded: bool, mut roots: Vec<Root>, mut g: Gathered) needs { std.os.Libc } {
     let .Some(source) = open_source(path, mut g) else { return }
+    let dev: Option<u64> = if guarded { .Some(source.dev) } else { .None }
     for e in source.entries {
         if e.name == "." || e.name == ".." || !keep.accepts(e.name) { continue }
-        let dev: Option<u64> = if guarded { .Some(source.dev) } else { .None }
-        g.found.push(Candidate { root: Root { path: join(path, e.name), dev }, repo: .None })
+        roots.push(Root { path: join(path, e.name), dev })
     }
 }
 
-priv fn sessions_in(path: str, depth: u64, mut g: Gathered) needs { std.os.Libc } {
+priv fn sessions_in(path: str, depth: u64, mut roots: Vec<Root>, mut g: Gathered) needs { std.os.Libc } {
     let .Some(source) = open_source(path, mut g) else { return }
     for e in source.entries {
         if e.name == "." || e.name == ".." { continue }
         let inner = join(path, e.name)
         if e.kind is .Dir && depth < SESSION_DEPTH {
-            sessions_in(inner, depth + 1, mut g)
+            sessions_in(inner, depth + 1, mut roots, mut g)
         } else if e.kind is .File && e.name.ends_with(".jsonl") {
-            g.found.push(Candidate { root: Root { path: inner, dev: .Some(source.dev) }, repo: .None })
+            roots.push(Root { path: inner, dev: .Some(source.dev) })
         }
     }
 }
@@ -91,8 +92,8 @@ priv fn temporary_folder(tmpdir: str, home: str, mut g: Gathered) -> Option<str>
         g.skip(tmpdir, "is not an absolute path")
         return .None
     }
-    let resolved = try { std.sys.Fs.resolve(tmpdir)? } catch { std.sys.IoError { .. } => return .None }
-    let house = try { std.sys.Fs.resolve(home)? } catch { std.sys.IoError { .. } => return .None }
+    let resolved = std.sys.Fs.resolve(tmpdir) catch { std.sys.IoError { .. } => return .None }
+    let house = std.sys.Fs.resolve(home) catch { std.sys.IoError { .. } => return .None }
     let .Some(tmp_line) = lineage(resolved) else { return .None }
     let .Some(home_line) = lineage(house) else { return .None }
     if tmp_line.contains(home_line[0]) {
@@ -104,21 +105,23 @@ priv fn temporary_folder(tmpdir: str, home: str, mut g: Gathered) -> Option<str>
         return .None
     }
     let plain = tidy(tmpdir)
-    let linked = try { is_link(lstat(plain)?) } catch { std.os.Errno { .. } => true }
+    let linked = try { is_link(std.os.lstat(plain)?) } catch { std.os.Errno { .. } => true }
     if linked { .Some(resolved) } else { .Some(plain) }
 }
 
-pub fn gather(c: Category, home: str, tmpdir: str) -> Gathered needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+/// Finds what a place holds and how large it is.
+pub fn gather(p: Place, guarded: bool, home: str, tmpdir: str) -> Gathered needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
     let g = Gathered.new()
-    for p in c.places {
-        match p.source {
-            .Children => children_of(join(home, p.dir), p.keep, c.guarded, mut g),
-            .Sessions => sessions_in(join(home, p.dir), 0, mut g),
-            .Worktrees => spare_worktrees(home, mut g),
-            .Temporary => {
-                if temporary_folder(tmpdir, home, mut g) is .Some(path) { children_of(path, p.keep, c.guarded, mut g) }
-            },
-        }
+    let roots: Vec<Root> = []
+    match p.source {
+        .Children => children_of(join(home, p.dir), p.keep, guarded, mut roots, mut g),
+        .Sessions => sessions_in(join(home, p.dir), 0, mut roots, mut g),
+        .Worktrees => return spare_worktrees(home),
+        .Temporary => {
+            if temporary_folder(tmpdir, home, mut g) is .Some(path) { children_of(path, p.keep, guarded, mut roots, mut g) }
+        },
     }
+    let sizes = measure(roots)
+    for i in 0..sizes.len() { g.found.push(Item { path: roots[i].path.clone(), repo: .None, size: sizes[i] }) }
     g
 }

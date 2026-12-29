@@ -139,9 +139,7 @@ pub fn feed(from: Start, found: std.sync.Channel<Found>) needs { std.os.Libc, st
     let at: u64 = 0
     for c in move catalog() {
         if found.is_closed() { return }
-        let one: Vec<Category> = []
-        one.push(c)
-        for s in scan(move one, home, from.tmpdir, now) { let _ = found.try_send(.Line { at, line: line_of(s, home) }) }
+        let _ = found.try_send(.Line { at, line: line_of(read_category(c, home, from.tmpdir, now), home) })
         at += 1
     }
     let _ = found.try_send(.Done)

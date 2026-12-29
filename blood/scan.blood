@@ -38,37 +38,28 @@ priv fn largest_first(a: Item, b: Item) -> Ordering {
     a.path.cmp(b.path)
 }
 
-pub fn scan(move picked: Vec<Category>, home: str, tmpdir: str, now: i64) -> Vec<Section> needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
-    let gathered: Vec<Gathered> = []
-    let roots: Vec<Root> = []
-    for c in picked {
-        let g = gather(c, home, tmpdir)
-        for f in g.found { roots.push(Root { path: f.root.path.clone(), dev: f.root.dev }) }
-        gathered.push(g)
-    }
-    let sizes = measure(roots)
-    let out: Vec<Section> = []
-    let next: u64 = 0
-    let which: u64 = 0
-    for c in move picked {
-        let section = Section { category: c, items: [], skipped: [], denied: gathered[which].denied }
-        for s in gathered[which].skipped { section.skipped.push(Skipped { path: s.path.clone(), why: s.why.clone() }) }
-        for f in gathered[which].found {
-            let size = sizes[next]
-            next += 1
-            if size.shape == .Gone { continue }
-            if refusal(size, section.category.guarded, section.category.min_age) is .Some(why) {
-                section.skipped.push(Skipped { path: f.root.path.clone(), why })
-                continue
-            }
-            if section.category.min_age is .Some(age) {
-                if now - size.newest < age { continue }
-            }
-            section.items.push(Item { path: f.root.path.clone(), repo: f.repo.clone(), size })
+/// Reads all places of a category at the same time.
+pub fn read_category(c: Category, home: str, tmpdir: str, now: i64) -> Section needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let all = Gathered.new()
+    for g in move std.tasks.par_map_dynamic(c.places, 1, |p: Place| -> Gathered { gather(p, c.guarded, home, tmpdir) }) { all.append(g) }
+    let Gathered { found, skipped, denied } = move all
+    let items: Vec<Item> = []
+    for i in move found {
+        if i.size.shape == .Gone { continue }
+        if refusal(i.size, c.guarded, c.min_age) is .Some(why) {
+            skipped.push(Skipped { path: i.path.clone(), why })
+            continue
         }
-        section.items.sort_by(|a: Item, b: Item| -> Ordering { largest_first(a, b) })
-        which += 1
-        out.push(section)
+        if c.min_age is .Some(age) {
+            if now - i.size.newest < age { continue }
+        }
+        items.push(i)
     }
-    out
+    items.sort_by(|a: Item, b: Item| -> Ordering { largest_first(a, b) })
+    Section { category: c.clone(), items, skipped, denied }
+}
+
+/// Reads the picked categories at the same time.
+pub fn scan(picked: Vec<Category>, home: str, tmpdir: str, now: i64) -> Vec<Section> needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    std.tasks.par_map_dynamic(picked, 1, |c: Category| -> Section { read_category(c, home, tmpdir, now) })
 }

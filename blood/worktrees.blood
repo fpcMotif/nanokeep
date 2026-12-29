@@ -17,21 +17,16 @@ priv struct Repo {
 }
 
 priv struct Look {
-    repos: Vec<Repo>,
+    repo: Option<Repo>,
     spots: Vec<Spot>,
 }
 
 priv struct Linked {
     path: str,
+    main: str,
     head: str,
     branch: bool,
     blocked: bool,
-}
-
-priv struct Asked {
-    path: str,
-    main: str,
-    answers: u64,
 }
 
 priv fn repo_roots() -> Vec<str> {
@@ -70,21 +65,16 @@ priv fn linked_repo(dir: str) -> Option<Repo> needs { std.os.Libc, std.sys.Fs } 
     .Some(Repo { dir: dir.clone(), id: ident(st) })
 }
 
-priv fn look(spots: [Spot], from: u64) -> Look needs { std.os.Libc, std.sys.Fs } {
-    let out = Look { repos: [], spots: [] }
-    let end = if from + SPOTS_PER_JOB < spots.len { from + SPOTS_PER_JOB } else { spots.len }
-    for i in from..end {
-        if linked_repo(spots[i].path) is .Some(repo) { out.repos.push(repo) }
-        if spots[i].depth == 0 { continue }
-        let entries = try {
-            let dir = std.os.DirFd.open_dir(spots[i].path)?
-            defer std.os.DirFd.close_quiet(move dir)
-            dir.list_dir()?
-        } catch { std.os.Errno { .. } => continue }
-        for e in entries {
-            if !(e.kind is .Dir) || passed_over(e.name) { continue }
-            out.spots.push(Spot { path: join(spots[i].path, e.name), depth: spots[i].depth - 1 })
-        }
+priv fn look(s: Spot) -> Look needs { std.os.Libc, std.sys.Fs } {
+    let out = Look { repo: linked_repo(s.path), spots: [] }
+    if s.depth == 0 { return out }
+    let entries = try {
+        let dir = std.os.DirFd.open_dir(s.path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.list_dir()?
+    } catch { std.os.Errno { .. } => return out }
+    for e in entries {
+        if e.kind is .Dir && !passed_over(e.name) { out.spots.push(Spot { path: join(s.path, e.name), depth: s.depth - 1 }) }
     }
     out
 }
@@ -100,48 +90,52 @@ priv fn repos_with_worktrees(home: str) -> Vec<Repo> needs { std.os.Libc, std.sy
     let seen: Set<Ident> = Set.new()
     let out: Vec<Repo> = []
     while !level.is_empty() {
-        let starts: Vec<u64> = []
-        let at: u64 = 0
-        while at < level.len() {
-            starts.push(at)
-            at += SPOTS_PER_JOB
-        }
-        let found = std.tasks.par_map_dynamic(starts.view_of(), 1, |from: u64| -> Look { look(level.view_of(), from) })
         let next: Vec<Spot> = []
-        for part in move found {
-            for repo in move part.repos {
-                if seen.insert(repo.id) { out.push(repo) }
+        for l in move std.tasks.par_map_dynamic(level, SPOTS_PER_JOB, |s: Spot| -> Look { look(s) }) {
+            let Look { repo, spots } = move l
+            next.append_move(spots)
+            if repo is .Some(r) {
+                if seen.insert(r.id) { out.push(r) }
             }
-            for spot in move part.spots { next.push(spot) }
         }
         level = next
     }
     out
 }
 
-priv fn git(dir: str, words: Vec<str>) -> std.sys.Command {
-    let cmd = std.sys.command(GIT)
-    std.sys.arg(mut cmd, "-C")
-    std.sys.arg(mut cmd, dir)
+/// What `tool` printed, or `.None` when it failed, took too long or the scan was stopped.
+priv fn run_git(tool: str, words: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(tool)
     for w in words { std.sys.arg(mut cmd, w) }
     cmd.env = .Some(["LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"])
-    cmd.timeout_ns = GIT_LIMIT_NS
-    cmd
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    let ended = child.wait_within(GIT_LIMIT_NS) catch { std.sys.IoError { .. } => .None }
+    if ended.is_none() {
+        (move child).abort()
+        return .None
+    }
+    let out = (move child).close()?
+    if out.status is .Code { code: 0 } { .Some(out.stdout) } else { .None }
 }
 
-priv fn succeeded(out: std.sys.Output) -> bool {
-    if out.timed_out { return false }
-    match out.status {
-        .Code { code } => code == 0,
-        _ => false,
-    }
+/// `/usr/bin/git` only looks for the real git, on every call, and takes longer for that than git for most answers.
+priv fn real_git() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let .Some(folder) = run_git(GIT, ["--exec-path"])? else { return GIT.clone() }
+    join(folder.trim(), "git")
+}
+
+priv fn git(tool: str, dir: str, move words: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let all: Vec<str> = ["-C", dir.clone()]
+    all.append_move(words)
+    run_git(tool, all) catch { std.sys.IoError { .. } => .None }
 }
 
 priv fn linked_in(text: str) -> Vec<Linked> {
     let out: Vec<Linked> = []
     for field in text.split("\0") {
         if field.starts_with("worktree ") {
-            out.push(Linked { path: field["worktree ".len()..field.len()].clone(), head: "", branch: false, blocked: false })
+            let path = field["worktree ".len()..field.len()].clone()
+            out.push(Linked { main: if out.is_empty() { path.clone() } else { out[0].path.clone() }, path, head: "", branch: false, blocked: false })
             continue
         }
         if out.is_empty() { continue }
@@ -160,58 +154,55 @@ priv fn has_commit(head: str) -> bool {
     false
 }
 
-priv fn ask(cmds: Vec<std.sys.Command>, mut g: Gathered) -> Option<Vec<std.sys.Output>> needs { std.os.Libc, std.sys.Process } {
-    try { .Some(std.sys.run_batch(cmds, std.os.cpu_count())?) } catch {
-        std.sys.IoError { kind, path } => {
-            let why = io_error(std.sys.IoError { kind, path })
-            g.skip(GIT, "could not run, so no worktree was checked: $why")
-            .None
-        },
+/// Offers a worktree when git can remove it and no work is lost.
+priv fn check(tool: str, t: Linked) -> Gathered needs { std.os.Libc, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let g = Gathered.new()
+    let there = try { is_folder(std.os.lstat(t.path)?) } catch { std.os.Errno { .. } => false }
+    if t.blocked || !has_commit(t.head) || !there { return g }
+    let held = t.branch
+    if !held {
+        let .Some(names) = git(tool, t.path, ["for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/tags", "refs/remotes"]) else {
+            g.skip(t.path, "git could not check it")
+            return g
+        }
+        held = !names.trim().is_empty()
     }
+    let question: Vec<str> = ["status", "--porcelain", "--untracked-files=normal"]
+    // Nobody can remove a commit that only this worktree holds, so its files don't matter. A folder
+    // that never changes still tells whether git can read the worktree.
+    if !held { question.append_move(["--", ".git"]) }
+    let .Some(changes) = git(tool, t.path, question) else {
+        g.skip(t.path, "git could not check it")
+        return g
+    }
+    if held && changes.trim().is_empty() {
+        let size = measure([Root { path: t.path.clone(), dev: .None }])[0]
+        g.found.push(Item { path: t.path.clone(), repo: .Some(t.main.clone()), size })
+    }
+    g
 }
 
-pub fn spare_worktrees(home: str, mut g: Gathered) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+pub fn spare_worktrees(home: str) -> Gathered needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let g = Gathered.new()
     let repos = repos_with_worktrees(home)
-    if repos.is_empty() { return }
-    let lists: Vec<std.sys.Command> = []
-    for r in repos { lists.push(git(r.dir, ["worktree", "list", "--porcelain", "-z"])) }
-    let .Some(listed) = ask(lists, mut g) else { return }
-    let asked: Vec<Asked> = []
-    let cmds: Vec<std.sys.Command> = []
-    for i in 0..listed.len() {
-        if !succeeded(listed[i]) {
+    if repos.is_empty() { return g }
+    let tool = real_git() catch {
+        std.sys.IoError { kind, path } => {
+            g.skip(GIT, "could not run, so no worktree was checked: ${io_error(std.sys.IoError { kind, path })}")
+            return g
+        },
+    }
+    let lists = std.tasks.par_map_dynamic(repos, 1, |r: Repo| -> Option<str> { git(tool, r.dir, ["worktree", "list", "--porcelain", "-z"]) })
+    let trees: Vec<Linked> = []
+    for i in 0..repos.len() {
+        let .Some(text) = lists[i] else {
             g.skip(repos[i].dir, "git could not list its worktrees")
             continue
         }
-        let trees = linked_in(listed[i].stdout)
-        for k in 1..trees.len() {
-            if trees[k].blocked || !has_commit(trees[k].head) { continue }
-            let there = try { is_folder(lstat(trees[k].path)?) } catch { std.os.Errno { .. } => false }
-            if !there { continue }
-            cmds.push(git(trees[k].path, ["status", "--porcelain", "--untracked-files=normal"]))
-            let answers: u64 = 1
-            if !trees[k].branch {
-                cmds.push(git(trees[k].path, ["for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/tags", "refs/remotes"]))
-                answers = 2
-            }
-            asked.push(Asked { path: trees[k].path.clone(), main: trees[0].path.clone(), answers })
-        }
+        // The first one is the repository itself.
+        let linked = linked_in(text)
+        for k in 1..linked.len() { trees.push(linked[k].clone()) }
     }
-    if cmds.is_empty() { return }
-    let .Some(checked) = ask(cmds, mut g) else { return }
-    let at: u64 = 0
-    for a in asked {
-        let first = at
-        at += a.answers
-        let answered = succeeded(checked[first]) && (a.answers == 1 || succeeded(checked[first + 1]))
-        if !answered {
-            g.skip(a.path, "git could not check it")
-            continue
-        }
-        let unchanged = checked[first].stdout.trim().is_empty()
-        let held = a.answers == 1 || !checked[first + 1].stdout.trim().is_empty()
-        if unchanged && held {
-            g.found.push(Candidate { root: Root { path: a.path.clone(), dev: .None }, repo: .Some(a.main.clone()) })
-        }
-    }
+    for part in move std.tasks.par_map_dynamic(trees, 1, |t: Linked| -> Gathered { check(tool, t) }) { g.append(part) }
+    g
 }
