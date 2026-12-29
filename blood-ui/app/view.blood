@@ -46,6 +46,15 @@ priv fn quiet(mut v: ui.View<Msg>, key: str, value: str, t: hero.theme.Theme, wi
     hero.text(mut v, key, value, t, hero.Text { size: t.font_xs, muted: true, width })
 }
 
+/// How long ago something was read.
+priv fn ago(seconds: i64) -> str {
+    let minutes = std.num.max(seconds, 0).to_u64() / 60
+    if minutes == 0 { return "just now" }
+    if minutes < 60 { return "${nanokeep.counted(minutes, "minute", "minutes")} ago" }
+    if minutes < 48 * 60 { return "${nanokeep.counted(minutes / 60, "hour", "hours")} ago" }
+    "${nanokeep.counted(minutes / 60 / 24, "day", "days")} ago"
+}
+
 const TABLE_HEAD: f32 = 52.0
 
 /// The height left for the process table, with its header, in a window this tall.

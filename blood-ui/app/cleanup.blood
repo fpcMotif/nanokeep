@@ -10,11 +10,15 @@ priv fn item_rows(l: nanokeep.Line) -> u64 {
     l.top.len() + (if l.count > l.top.len() { 1 } else { 0 }) + (if l.skipped > 0 { 1 } else { 0 })
 }
 
+/// The scan that is running has not reached this line.
+fn State.is_old(s: State, i: u64) -> bool { s.old >> i & 1 != 0 }
+
 priv fn cleanup(s: State, mut v: ui.View<Msg>) {
     let t = s.theme()
     let read: u64 = 0
-    for l in s.lines { if l.state != .Waiting { read += 1 } }
-    let note = if !s.problem.is_empty() { s.problem.clone() } else if s.scanning { "Scanning. This only looks, nothing is changed." } else { "This only looks, nothing is changed." }
+    for i in 0..s.lines.len() { if !s.is_old(i) { read += 1 } }
+    let when = if s.scanning { "Scanning. " } else if s.lines_at == 0 { "" } else { "Read ${ago(s.now - s.lines_at)}. " }
+    let note = if s.problem.is_empty() { "${when}This only looks, nothing is changed." } else { s.problem.clone() }
     bar(mut v, t, "Cleanup", note) { mut v =>
         if s.scanning { hero.progress_bar(mut v, "progress", "", .Some(read.to_f32() / s.lines.len().to_f32()), t, hero.Progress { width: 160.0, height: 4.0 }) }
         hero.button(mut v, "rescan", if s.scanning { "Scanning" } else { "Scan again" }, t, hero.Button { variant: .Tertiary, size: .Sm, pending: s.scanning }, Msg.Rescan)
@@ -36,7 +40,7 @@ priv fn category(s: State, mut v: ui.View<Msg>, i: u64) {
             }
             v.row("row", ui.Box { w: .Fill, h: .Fixed { pt: CARD_HEAD }, align: .Center, justify: .End, gap: 12.0, pad: ui.Insets { right: 44.0 } }) { mut v =>
                 quiet(mut v, "files", l.files_text(), t, .Hug)
-                let ink = if l.state == .NoAccess { t.warning } else if l.state == .Waiting { t.muted } else { t.foreground }
+                let ink = if l.state == .NoAccess { t.warning } else if l.state == .Waiting || s.is_old(i) { t.muted } else { t.foreground }
                 hero.text(mut v, "size", l.size_text(), t, hero.Text { face: ui.FACE_SEMIBOLD, color: .Some(ink), width: .Fixed { pt: 76.0 }, align: .Right })
                 v.row("pick", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
                     hero.toggle_button(mut v, "choose", if l.picked { "Selected" } else { "Select" }, l.picked, t, hero.Button { size: .Sm, full_width: true }, Msg.Choose { at: i })

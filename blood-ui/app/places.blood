@@ -148,7 +148,7 @@ priv fn State.near(s: State) -> Vec<u32> {
 }
 
 /// Makes one more folder ready. False when all are.
-pub fn State.ahead(mut s: State) -> bool {
+pub fn State.next_place(mut s: State) -> bool {
     if !s.places.behind { return false }
     let near = s.near()
     for node in near {

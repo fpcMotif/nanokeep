@@ -15,5 +15,5 @@ Package {
         Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/theme" } },
         Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", tag: "v0.2.0", path: "packages/components" } },
     ]
-    ffi: Ffi { symbols: ["sysctl", "proc_pid_rusage", "proc_pidinfo", "proc_pidpath", "mach_timebase_info", "getuid", "user_from_uid", "blood_mac_register_material"] }
+    ffi: Ffi { symbols: ["sysctl", "proc_pid_rusage", "proc_pidinfo", "proc_pidpath", "mach_timebase_info", "getuid", "user_from_uid", "blood_mac_register_material", "pipe", "NSApplication", "sharedApplication", "occlusionState"] }
 }

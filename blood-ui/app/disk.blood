@@ -14,8 +14,13 @@ pub fn map_size(w: f32, h: f32) -> (f32, f32) {
 }
 
 priv fn note(s: State) -> str {
-    let out = if s.reading { "Reading. This only looks, nothing is changed. " } else { "" }
-    out.push("${nanokeep.human(s.tree.bytes(0))} in ${nanokeep.counted(s.tree.files, "file", "files")}")
+    let read = if s.tree.at > 0 { "read ${ago(s.now - s.tree.at)}" } else { "" }
+    if s.reading {
+        let what = if read.is_empty() { "This only looks, nothing is changed." } else { "The map below was $read." }
+        return "Reading, ${nanokeep.counted(s.count, "file", "files")} so far. $what"
+    }
+    if read.is_empty() { return "" }
+    let out = "${nanokeep.human(s.tree.bytes(0))} in ${nanokeep.counted(s.tree.files, "file", "files")}, $read"
     if s.tree.denied > 0 { out.push(" · no access to ${nanokeep.counted(s.tree.denied, "folder", "folders")}") }
     if s.tree.skipped > 0 { out.push(" · other disks and cloud-only files left out") }
     out
@@ -54,7 +59,12 @@ priv fn shorten(mut v: ui.View<Msg>, text: str, w: f32, font: ui.Font) -> str {
     let count: u64 = 0
     for _ in text.chars() { count += 1 }
     let room = (count.to_f32() * w / full).to_u64()
-    if room < 4 { "" } else { ui.tokens.fit(text, room - 1, .Middle) }
+    while room >= 4 {
+        let short = ui.tokens.fit(text, room, .Middle)
+        if v.measure_text(short, font) <= w { return short }
+        room -= 1
+    }
+    ""
 }
 
 /// How the edge of a cell is drawn: as usual, under the pointer, or as the file that was chosen.

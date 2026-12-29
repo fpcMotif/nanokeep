@@ -206,12 +206,12 @@ test "choosing a file shows its folder and marks it" {
 
 test "the disk is read once until it is asked for again" {
     let s = State { page: .Disk, home: "/Users/me" }
-    assert s.ask_disk
+    assert s.ask_disk is .Some(_)
     s.start_disk()
     let cmds: ui.Cmds<Msg> = ui.Cmds.new()
     update(mut s, .ReadDisk, mut cmds)
-    assert !s.ask_disk
+    assert s.ask_disk is .None
     s.reading = false
     update(mut s, .ReadDisk, mut cmds)
-    assert s.ask_disk
+    assert s.ask_disk is .Some(ask) && ask is .Read
 }

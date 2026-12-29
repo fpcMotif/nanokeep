@@ -1,7 +1,5 @@
 namespace nanokeep.app
 
-const DISK_BUDGET_NS: u64 = 20_000_000
-
 @derive(Copy, Eq) pub enum Page { Processes, Cleanup, Disk }
 
 priv fn pages() -> Vec<Page> { [.Processes, .Cleanup, .Disk] }
@@ -15,8 +13,9 @@ pub fn Page.index(p: Page) -> u64 {
 }
 
 pub enum Msg {
-    Tick
-    Poll
+    /// A worker has something.
+    Rang
+    Window { info: ui.WindowInfo }
     Go { to: hero.Navigation }
     Theme { event: hero.PickerEvent }
     Pick { to: hero.Navigation }
@@ -52,9 +51,20 @@ pub struct State {
     pub down: bool = true
     pub show: Show = .Mine
     pub query: str = ""
-    /// The sampler should read again.
+    /// The processes should be read now, without waiting for the next time.
     pub due: bool = true
+    pub rang: bool = false
+    /// Where workers ring, or -1.
+    pub ear: i32 = -1
+    /// The time in seconds.
+    pub now: i64 = 0
+    /// The window takes the keyboard, so clicks are likely.
+    pub focused: bool = true
     pub lines: Vec<nanokeep.Line> = nanokeep.waiting_lines()
+    /// When the lines were read, or 0.
+    pub lines_at: i64 = 0
+    /// Lines that this scan has not reached yet, one bit each. They still say what the last scan found.
+    pub old: u64 = 0
     pub scanning: bool = false
     /// The scanner should start.
     pub ask: bool = true
@@ -63,8 +73,10 @@ pub struct State {
     pub home: str = ""
     pub tree: nanokeep.disk.Tree = nanokeep.disk.Tree.new("")
     pub reading: bool = false
-    /// The disk reader should start.
-    pub ask_disk: bool = true
+    /// Files read so far.
+    pub count: u64 = 0
+    /// What the disk reader should do next.
+    pub ask_disk: Option<nanokeep.disk.Ask> = .Some(.Open)
     /// The size of the map.
     pub room: (f32, f32) = map_size(WIDTH, HEIGHT)
     /// The folder that fills the map.
@@ -123,17 +135,41 @@ pub fn State.refresh(mut s: State) {
     s.table.replace(move items)
 }
 
+/// The scanner was asked.
+pub fn State.start_scan(mut s: State) {
+    s.ask = false
+    s.scanning = true
+    s.problem = ""
+    s.old = (1 << s.lines.len()) - 1
+}
+
 /// Takes what the scanner sent. True when the screen has to be drawn again.
 pub fn State.take(mut s: State, move found: nanokeep.Found) -> bool {
     match move found {
-        .Line { at, line } => nanokeep.accept(mut s.lines, at, move line)
-        .Done => { s.scanning = false }
+        .Line { at, line } => {
+            nanokeep.accept(mut s.lines, at, move line)
+            s.old = s.old & ~(1 << at)
+        }
+        .Done => {
+            s.scanning = false
+            s.lines_at = s.now
+        }
         .Failed { why } => {
             s.scanning = false
+            s.old = 0
             s.problem = move why
         }
     }
     s.page == .Cleanup
+}
+
+/// Makes one more thing ready that a click may ask for. False when there is nothing left to do.
+pub fn State.ahead(mut s: State) -> bool {
+    match s.page {
+        .Processes => false
+        .Cleanup => false
+        .Disk => s.next_place()
+    }
 }
 
 /// The map is drawn as liquid.
@@ -141,11 +177,20 @@ pub fn State.wet(s: State) -> bool { s.skin && s.coats[s.coat].palette == .Blood
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .Tick => { s.due = s.page == .Processes }
-        .Poll => {}
+        .Rang => { s.rang = true }
+        .Window { info } => {
+            // What was behind other windows may be old.
+            s.due = s.due || info.focused && !s.focused
+            s.focused = info.focused
+            let room = map_size(info.w, info.h)
+            if room != s.room {
+                s.room = room
+                s.remake()
+            }
+        }
         .Go { to } => {
             s.page = pages()[to.focus(mut cmds)]
-            if s.page == .Processes { s.due = true }
+            s.due = true
         }
         .Theme { event } => { if s.picker.apply(event, mut cmds) is .Some(i) { s.coat = i } }
         .Pick { to } => {
@@ -166,11 +211,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Choose { at } => { if at < s.lines.len() { s.lines[at].picked = !s.lines[at].picked } }
         .Open { at } => { s.open = if s.open == .Some(at) { .None } else { .Some(at) } }
-        .Rescan => {
-            if s.scanning { return }
-            s.problem = ""
-            s.ask = true
-        }
+        .Rescan => { if !s.scanning { s.ask = true } }
         .Look { node } => s.look(node)
         .Up => s.show_place(if s.marked.is_some() { s.focus } else { s.tree.parent(s.focus) }, .None)
         .Point { cell, x, y } => s.point(cell, x, y)
@@ -189,27 +230,46 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if found { let _ = s.hits.items.apply(event, mut cmds) }
             else { let _ = s.places.all[now].list.items.apply(event, mut cmds) }
         }
-        .ReadDisk => { if !s.reading { s.ask_disk = true } }
+        .ReadDisk => { if !s.reading { s.ask_disk = .Some(.Read) } }
     }
 }
 
-/// Empties the disk page for a new read.
+/// The disk reader was asked.
 pub fn State.start_disk(mut s: State) {
-    s.tree = nanokeep.disk.Tree.new(s.home)
-    s.ask_disk = false
+    s.ask_disk = .None
     s.reading = true
-    s.focus = 0
-    s.marked = .None
-    s.find = ""
-    s.hits = Listing {}
-    s.remake()
+    s.count = 0
 }
 
-/// Merges what the disk reader found. True when the screen has to be drawn again.
-pub fn State.take_disk(mut s: State, found: std.sync.Channel<nanokeep.disk.News>) -> bool {
-    if !s.reading || found.len() == 0 { return false }
-    if s.tree.take(found, DISK_BUDGET_NS) { s.reading = false }
+/// Takes what the disk reader sent.
+pub fn State.hear(mut s: State, move news: nanokeep.disk.News) {
+    match move news {
+        .Count { files } => {
+            s.reading = true
+            s.count = files
+        }
+        .Growing(tree) => s.plant(move tree)
+        .Saved(tree) => {
+            s.reading = false
+            s.plant(move tree)
+        }
+        .Done(tree) => {
+            s.reading = false
+            s.plant(move tree)
+        }
+    }
+}
+
+/// Shows another tree, in the folder that was open and with the file that was marked.
+pub fn State.plant(mut s: State, move tree: nanokeep.disk.Tree) {
+    s.focus = tree.find(s.tree.below(s.focus))
+    if s.marked is .Some(file) {
+        let path = s.tree.below(file)
+        let found = tree.find(path)
+        s.marked = if tree.below(found) == path { .Some(found) } else { .None }
+    }
+    s.over = .None
+    s.tree = move tree
     s.search()
     s.remake()
-    s.page == .Disk
 }

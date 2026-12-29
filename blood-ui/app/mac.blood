@@ -1,0 +1,31 @@
+/// What lets the window sleep: a pipe that its workers wake it with, and whether anybody can see it.
+namespace nanokeep.app
+
+@repr(transparent) @derive(Copy)
+pub struct Object { priv raw: u64 }
+
+pub extern service Mac {
+    fn pipe(@ptr mut ends: [i32]) -> i32 = "pipe"
+    @objc_class("NSApplication") fn app() -> Object
+    @objc("sharedApplication") fn shared(app: Object) -> Object
+    @objc("occlusionState") fn occlusion(app: Object) -> u64
+}
+
+/// The end to watch and the end for the workers. A worker never waits for the window, and the window never waits for a worker.
+pub fn bell() -> (i32, i32) needs { Mac, std.os.Libc } {
+    let ends: [i32; 2] = [-1, -1]
+    if Mac.pipe(mut ends) != 0 { return (-1, -1) }
+    for end in ends { std.os.fcntl_nonblocking(end, true) catch { std.os.Errno { .. } => {} } }
+    (ends[0], ends[1])
+}
+
+/// Takes the rings out of the pipe. Any that are left ring again.
+pub fn hush(ear: i32) needs { std.os.Libc } {
+    let rings: [u8; 64] = [0; 64]
+    let pipe = std.os.from_raw(ear)
+    let _ = std.os.read(pipe, mut rings) catch { std.os.Errno { .. } => 0 }
+    let _ = std.os.into_raw(move pipe)
+}
+
+/// Some part of the window is on the screen, and not behind other windows.
+pub fn seen() -> bool needs { Mac } { Mac.occlusion(Mac.shared(Mac.app())) & 2 != 0 }
