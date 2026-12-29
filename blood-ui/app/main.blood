@@ -15,6 +15,7 @@ pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     })
     sh.every("sample", std.time.seconds(SAMPLE_SECONDS), Msg.Tick)
     if s.scanning || s.reading { sh.every("scan", std.time.millis(if s.reading { DISK_MILLIS } else { POLL_MILLIS }), Msg.Poll) }
+    if s.page == .Disk && s.wet() && s.here().liquid.moving { sh.every("liquid", std.time.millis(16), Msg.Flow) }
 }
 
 priv fn draw_main(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
@@ -42,16 +43,23 @@ priv fn bench_sort(count: u64) -> u8 needs { ui.WindowHost, Kernel, std.sys.Cloc
 /// Shows the window until it closes. `asks` and `disk_asks` start a worker, `found` and `disk_found` bring its results.
 /// `posed` is for pictures: the scan is already in `found`, and the page stays put while
 /// Blood's own picture script presses Tab and Space.
-priv fn window(page: Page, theme: Palette, posed: bool, home: str, asks: std.sync.Channel<bool>, found: std.sync.Channel<nanokeep.Found>, disk_asks: std.sync.Channel<str>, disk_found: std.sync.Channel<nanokeep.disk.News>) -> u8 needs { ui.WindowHost, Kernel, std.sys.Clock } {
+priv fn window(page: Page, theme: Palette, posed: bool, home: str, asks: std.sync.Channel<bool>, found: std.sync.Channel<nanokeep.Found>, disk_asks: std.sync.Channel<str>, disk_found: std.sync.Channel<nanokeep.disk.News>) -> u8 needs { ui.WindowHost, Kernel, Skin, std.sys.Clock } {
     let sampler = Sampler.new()
     let s = State { me: Kernel.uid(), page, ask: !posed, home: home.clone() }
     s.wear(theme)
     if posed && page == .Disk { s.start_disk() }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
+    r.wake_now()
+    let dressed = false
     while r.next(mut s, shell, draw_main, update) {
         if r.has_open_error(ui.app.MAIN) { return 2 }
         let changed = false
+        if !dressed && s.coats[s.coat].palette == .Blood {
+            dressed = true
+            s.skin = dress(r.window_handle(ui.app.MAIN))
+            changed = true
+        }
         if posed && s.page != page {
             s.page = page
             changed = true
@@ -76,13 +84,16 @@ priv fn window(page: Page, theme: Palette, posed: bool, home: str, asks: std.syn
             s.refresh()
             changed = true
         }
+        let now = s.places.now
+        if posed { s.places.all[now].liquid.rest() }
         if changed { r.invalidate(ui.app.MAIN) }
+        if s.page == .Disk && s.ahead() { r.wake_now() }
     }
     0
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Kernel, nanokeep.disk.Folder, ui.WindowHost, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Kernel, Skin, nanokeep.disk.Folder, ui.WindowHost, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() == 2 && args[0] == "--bench-sort" {
             let count = std.num.parse_u64(args[1]) catch {

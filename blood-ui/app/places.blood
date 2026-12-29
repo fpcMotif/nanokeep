@@ -1,0 +1,170 @@
+/// The folders of the Disk page. Each one is made before it is asked for, so a click only says which one is shown.
+namespace nanokeep.app
+
+/// Rows in the list beside the map.
+pub const LISTED: u64 = 40
+/// How many folders of the path are shown before the front is cut.
+priv const TRAIL: u64 = 5
+/// Stands for a folder that was on the screen. It is made again before it is shown again.
+priv const USED: u32 = std.u32.MAX
+
+/// Some of the largest things on the disk, as rows of the list.
+pub struct Listing {
+    pub nodes: Vec<u32> = []
+    pub items: hero.Collection = hero.Collection.new([], .Single)
+}
+
+/// One folder as the page shows it.
+pub struct Place {
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub cells: Vec<nanokeep.disk.Cell> = []
+    pub liquid: Liquid = Liquid {}
+    pub list: Listing = Listing {}
+    /// The folders above, without those that are cut, and the folder itself.
+    pub trail: Vec<u32> = []
+    pub crumbs: Vec<hero.Item> = []
+}
+
+/// The folder on the screen and those one click away from it.
+pub struct Places {
+    /// Which folder each of `all` shows.
+    pub nodes: Vec<u32> = [0]
+    pub all: Vec<Place> = [Place {}]
+    pub now: u64 = 0
+    /// Some that are one click away may still be missing.
+    pub behind: bool = true
+}
+
+pub fn disk_name(tree: nanokeep.disk.Tree, node: u32) -> str {
+    if node == nanokeep.disk.REST { return "Smaller" }
+    if node == 0 { "Home" } else { nanokeep.printable(tree.name(node)) }
+}
+
+pub fn listing(tree: nanokeep.disk.Tree, parts: [nanokeep.disk.Part], found: bool) -> Listing {
+    let out = Listing {}
+    let items: Vec<hero.Item> = []
+    for i in 0..std.num.min(parts.len, LISTED) {
+        let node = parts[i].node
+        out.nodes.push(node)
+        items.push(hero.Item {
+            key: "$node", label: ui.tokens.fit(disk_name(tree, node), 24, .Middle), hint: nanokeep.human(parts[i].bytes)
+            detail: if found { ui.tokens.fit(nanokeep.printable(tree.below(tree.parent(node))), 34, .Middle) } else { "" }
+            icon: .Some(if tree.is_dir(node) { .Folder } else { .File })
+        })
+    }
+    out.items = hero.Collection.new(move items, .Single)
+    out.items.behavior = .Replace
+    out
+}
+
+/// `liquid` is what stood in the map before. `inward` says which way it swings when the folder is another one.
+pub fn place(tree: nanokeep.disk.Tree, node: u32, room: (f32, f32), move liquid: Liquid, inward: bool) -> Place {
+    let all = tree.trail(node)
+    let cut = all.len().saturating_sub(TRAIL)
+    let trail: Vec<u32> = [0]
+    let crumbs: Vec<hero.Item> = [hero.Item { key: "home", label: "Home" }]
+    if cut > 0 {
+        trail.push(all[cut - 1])
+        crumbs.push(hero.Item { key: "cut", label: "…" })
+    }
+    for i in cut..all.len() {
+        trail.push(all[i])
+        crumbs.push(hero.Item { key: "${all[i]}", label: ui.tokens.fit(disk_name(tree, all[i]), 26, .Middle) })
+    }
+    let cells = nanokeep.disk.cells(tree, node, room.0, room.1)
+    let wine = move liquid
+    wine.pour(tree, cells.view_of(), inward)
+    Place { w: room.0, h: room.1, cells, liquid: move wine, list: listing(tree, tree.children(node, 1), false), trail, crumbs }
+}
+
+/// The folder on the screen.
+pub fn State.here(s: State) -> view Place { s.places.all[s.places.now] }
+
+/// Shows a folder on the Disk page and marks `file` in it.
+pub fn State.show_place(mut s: State, node: u32, file: Option<u32>) {
+    s.over = .None
+    s.marked = file
+    if s.focus != node {
+        s.focus = node
+        s.places.behind = true
+        s.places.nodes[s.places.now] = USED
+        s.places.now = for i in 0..s.places.nodes.len() {
+            if s.places.nodes[i] == node { break i }
+        } else {
+            s.places.all.push(place(s.tree, node, s.room, Liquid {}, true))
+            s.places.nodes.push(node)
+            s.places.nodes.len() - 1
+        }
+    }
+    let now = s.places.now
+    if file is .Some(f) { let _ = s.places.all[now].list.items.selected.activate("$f", .Single, .Replace, true) }
+}
+
+pub fn State.look(mut s: State, node: u32) {
+    if !s.tree.is_dir(node) { s.show_place(s.tree.parent(node), .Some(node)); return }
+    s.find.clear()
+    s.hits.nodes.clear()
+    s.show_place(node, .None)
+}
+
+/// The pointer is at a point of the map: the folder there lights up and its liquid is pushed.
+pub fn State.point(mut s: State, cell: Option<u64>, x: f32, y: f32) {
+    let force: f32 = if s.pointer is .Some(from) { std.f32.sqrt((x - from.0) * (x - from.0) + (y - from.1) * (y - from.1)) * 3.2 } else { 36.0 }
+    s.pointer = if cell.is_some() { .Some((x, y)) } else { .None }
+    s.over = .None
+    let .Some(i) = cell else { return }
+    let c = s.here().cells[i]
+    s.over = .Some(s.here().cells[c.top.to_u64()].node)
+    let now = s.places.now
+    if s.wet() { s.places.all[now].liquid.touch(i, x - c.rect.x, std.num.min(force, 62.0)) }
+}
+
+pub fn State.search(mut s: State) {
+    s.hits = if s.find.is_empty() { Listing {} } else { listing(s.tree, s.tree.search(s.find, LISTED), true) }
+    s.places.behind = true
+}
+
+/// Makes the folder on the screen again, for new sizes or another window size.
+pub fn State.remake(mut s: State) {
+    let now = s.places.now
+    let old = std.mem.replace(mut s.places.all[now].liquid, Liquid {})
+    s.places = Places { nodes: [s.focus], all: [place(s.tree, s.focus, s.room, move old, true)] }
+    let marked = s.marked
+    s.show_place(s.focus, marked)
+}
+
+/// Folders one click away from the one on the screen, without that one.
+priv fn State.near(s: State) -> Vec<u32> {
+    let p = s.here()
+    let out: Vec<u32> = []
+    let all: Vec<u32> = [s.tree.parent(s.focus)]
+    for node in p.trail { all.push(node) }
+    for c in p.cells { if c.depth == 0 && c.node != nanokeep.disk.REST { all.push(c.node) } }
+    for node in p.list.nodes { all.push(node) }
+    for node in s.hits.nodes { all.push(if s.tree.is_dir(node) { node } else { s.tree.parent(node) }) }
+    for node in all { if node != s.focus && s.tree.is_dir(node) && !out.contains(node) { out.push(node) } }
+    out
+}
+
+/// Makes one more folder ready. False when all are.
+pub fn State.ahead(mut s: State) -> bool {
+    if !s.places.behind { return false }
+    let near = s.near()
+    for node in near {
+        if s.places.nodes.contains(node) { continue }
+        let new = place(s.tree, node, s.room, Liquid {}, !s.here().trail.contains(node))
+        for i in 0..s.places.nodes.len() {
+            // A folder that is no longer near gives its room away.
+            if i == s.places.now || near.contains(s.places.nodes[i]) { continue }
+            s.places.nodes[i] = node
+            s.places.all[i] = move new
+            return true
+        }
+        s.places.nodes.push(node)
+        s.places.all.push(move new)
+        return true
+    }
+    s.places.behind = false
+    false
+}

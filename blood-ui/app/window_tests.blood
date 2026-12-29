@@ -27,7 +27,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
 }
 
 /// Runs the opening of a menu to its end.
-priv fn settle(mut s: State, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell) {
+priv fn finish_motion(mut s: State, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell) {
     for i in 1..=100 {
         w.input_with(mut s, .Tick { now_ns: i * 10_000_000 }, draw, on)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -152,7 +152,7 @@ test "a theme is chosen from the list in the sidebar" {
     let select = ui.key("window").child("theme")
     assert s.coats[s.coat].palette == .Blood
     w.input_with(mut s, .Activate { id: select.child("field").child("control").child("action") }, draw, on)
-    settle(mut s, mut w, mut sh)
+    finish_motion(mut s, mut w, mut sh)
     w.input_with(mut s, .Activate { id: select.child("place").child("panel").child("menu").child("rows").index(4) }, draw, on)
     assert s.coats[s.coat].palette == .Paper && !s.theme().is_dark()
 }
@@ -163,7 +163,7 @@ priv fn with_disk() -> State {
     s.start_disk()
     s.tree = nanokeep.disk.example()
     s.reading = false
-    s.look(0)
+    s.remake()
     s
 }
 

@@ -3,7 +3,6 @@ namespace nanokeep.app
 
 const VESSEL: u32 = 1
 const HALO: u32 = 2
-const DROP: u32 = 3
 /// How far a halo reaches around its vessel, in points.
 const REACH: f32 = 34.0
 /// Seconds after the last push by which a vessel is still.
@@ -39,8 +38,6 @@ extern service Skin {
 }
 
 pub struct Liquid {
-    /// The shaders are compiled.
-    pub on: bool = false
     /// Something still moves, so `flow` wants to be called.
     pub moving: bool = false
     /// One for each cell of the last `pour`.
@@ -50,9 +47,8 @@ pub struct Liquid {
 }
 
 /// Compiles the shaders. False when this Mac cannot run them, and the map then shows flat cells.
-pub fn Liquid.dress(mut l: Liquid, host: u64) -> bool needs { Skin } {
-    l.on = Skin.register(host, VESSEL, SHADER, "vessel_fs") == VESSEL && Skin.register(host, HALO, SHADER, "halo_fs") == HALO && Skin.register(host, DROP, SHADER, "drop_fs") == DROP
-    l.on
+pub fn dress(host: u64) -> bool needs { Skin } {
+    Skin.register(host, VESSEL, SHADER, "vessel_fs") == VESSEL && Skin.register(host, HALO, SHADER, "halo_fs") == HALO
 }
 
 /// New cells: sets each vessel's level and lets the liquid swing when they show another folder.
@@ -152,13 +148,22 @@ priv fn Vessel.flow(mut v: Vessel, dt: f32, calm: f32) -> bool {
     v.stir *= calm
     if v.stir > 0.015 { moving = true }
     if moving && v.left > 0.0 { return true }
-    v.level = v.goal
-    v.speed = 0.0
-    v.wave = [0.0; 3]
-    v.push = [0.0; 3]
-    v.stir = 0.0
-    v.left = 0.0
+    v.rest()
     false
+}
+
+priv fn Vessel.rest(mut v: Vessel) {
+    v = Vessel { node: v.node, level: v.goal, goal: v.goal, w: v.w, h: v.h, contact: v.contact, time: v.time }
+}
+
+/// Everything as it will be once it is still.
+pub fn Liquid.rest(mut l: Liquid) {
+    for i in 0..l.cells.len() {
+        let v = l.cells[i]
+        v.rest()
+        l.cells[i] = v
+    }
+    l.moving = false
 }
 
 /// How deep the liquid stands. It fills the room under the air, which the shader works out the same way.
@@ -187,11 +192,14 @@ priv fn Vessel.splash(mut v: Vessel, x: f32, force: f32) {
     }
 }
 
+/// The pointer can push something in this cell.
+pub fn Liquid.holds(l: Liquid, cell: u64) -> bool { cell < l.cells.len() && l.cells[cell].level > 0.0 }
+
 /// The paint of one cell, the `cell`th of the last `pour`.
-pub fn Liquid.vessel(l: Liquid, cell: u64, c: nanokeep.disk.Cell, hot: bool, picked: bool) -> ui.PaintRect {
+pub fn Liquid.vessel(l: Liquid, cell: u64, c: nanokeep.disk.Cell, rim: Rim) -> ui.PaintRect {
     let v = if cell < l.cells.len() { l.cells[cell] } else { Vessel {} }
     let t = v.time - std.f32.floor(v.time / 8.0) * 8.0
-    let bits = (cell % 32).to_u32() + (if hot { 32u32 } else { 0 }) + (if picked { 64 } else { 0 }) + (if c.group { 128 } else { 0 }) + (if c.node == nanokeep.disk.REST { 256 } else { 0 }) + (if c.depth == 0 { 512 } else { 0 })
+    let bits = (cell % 32).to_u32() + (if rim == .Lit { 32u32 } else { 0 }) + (if rim == .Marked { 64 } else { 0 }) + (if c.group { 128 } else { 0 }) + (if c.node == nanokeep.disk.REST { 256 } else { 0 }) + (if c.depth == 0 { 512 } else { 0 })
     ui.PaintRect {
         at: c.rect, material: VESSEL, radius: v.contact, border_w: 1.0 + t
         fill: ui.Color { r: v.level, g: v.wave[0], b: v.wave[1], a: 1.0 }
@@ -199,20 +207,18 @@ pub fn Liquid.vessel(l: Liquid, cell: u64, c: nanokeep.disk.Cell, hot: bool, pic
     }
 }
 
-/// Light that the vessel at `r` throws on what is around it. `strength` is 0 to 1.
-pub fn Liquid.halo(r: ui.Rect, strength: f32) -> ui.PaintRect {
-    ui.PaintRect {
+/// Light that a large and full vessel throws on what is around it.
+pub fn Liquid.halo(l: Liquid, cell: u64, c: nanokeep.disk.Cell) -> Option<ui.PaintRect> {
+    let level = if cell < l.cells.len() { l.cells[cell].level } else { 0.0 }
+    let r = c.rect
+    if level < 0.45 || r.w * r.h < 4000.0 { return .None }
+    .Some(ui.PaintRect {
         at: ui.Rect.new(r.x - REACH, r.y - REACH, r.w + 2.0 * REACH, r.h + 2.0 * REACH), material: HALO
-        fill: ui.Color { r: strength, g: 0.0, b: 0.0, a: 1.0 }
-    }
+        fill: ui.Color { r: (level - 0.4) * 1.2, g: 0.0, b: 0.0, a: 1.0 }
+    })
 }
 
-/// A drop of glass with blood up to `level`, 0 to 1. Looks best 1.145 times as high as wide.
-pub fn drop(r: ui.Rect, level: f32) -> ui.PaintRect {
-    ui.PaintRect { at: r, material: DROP, fill: ui.Color { r: std.num.clamp(level, 0.0, 1.0), g: 0.0, b: 0.0, a: 1.0 } }
-}
-
-// One source for all three: Metal compiles it once and answers the other two from its cache.
+// One source for both: Metal compiles it once and answers the second from its cache.
 priv const SHADER: str = """
 constant float PI2 = 6.28318530718f;
 
@@ -394,58 +400,5 @@ fragment QuadFOut halo_fs(
     float3 c = float3(0.085f, 0.0020f, 0.0042f) * fall * float(q.fill.x) * cover;
     c = max(c + ign_dither(in.pos.xy) * 0.077f * step(0.001f, fall), 0.0f);
     return QuadFOut { float4(c, 0.0f), float4(0.0f) };
-}
-
-// The logo: a drop of glass with blood in it.
-fragment QuadFOut drop_fs(
-    QuadVOut in [[stage_in]], device const QuadInst *quads [[buffer(0)]], constant FrameUniforms &u [[buffer(1)]],
-    device const ClipRect *clips [[buffer(2)]], constant float2 &target_px [[buffer(4)]]
-) {
-    device const QuadInst &q = quads[in.iid];
-    float2 pt = frag_pt(in.pos, u.viewport_pt, target_px, u.scale);
-    float cover = 1.0f;
-    if ((q.flags & 32u) != 0u) {
-        uint slot = q.flags >> 16u;
-        if (slot >= 16384u) discard_fragment();
-        cover = clip_coverage(clips[slot], pt, 0.25f);
-    } else if (clip_reject(q.clip, pt)) discard_fragment();
-    float2 size = q.rect.zw, p = pt - q.rect.xy, uv = p / size;
-    float3 red = float3(.94, .009, .031), light = float3(1, .39, .25);
-    // A rounded belly and a taper with a continuous tangent at the equator.
-    float2 h = (uv - float2(.5, .615)) * float2(1.f, 1.145f);
-    float neck = saturate(-h.y / .67f);
-    float radius = .364f * (1.f - neck * neck * (2.14f - 1.14f * neck));
-    float d = h.y < 0.f ? (abs(h.x) - radius) * .85f : length(h) - .364f;
-    d = max(d, -h.y - .67f);
-    float aa = .75f / max(size.x * u.scale, 1.f);
-    cover *= 1.f - smoothstep(-aa, aa, d);
-    float edge = max(-d, 0.f);
-    float x = h.x / max(.014f, radius);
-    float level = float(q.fill.x);
-    float surface = .936f - .896f * level;
-    float swell = min(1.f, min(level, 1.f - level) * 12.f);
-    surface += swell * (.018f * sin(6.7f * uv.x) + .010f * sin(10.f * uv.x) - .026f * x * x);
-    float lip = .041f * sqrt(saturate(1.f - x * x)) * swell;
-    float depth = uv.y - surface;
-    float wet = smoothstep(-.006f, .006f, depth + lip) * step(.0001f, level);
-    float ridge = exp(-abs(depth - lip) * 145.f);
-    float spec = exp(-abs(depth + lip) * 108.f);
-    // Dark translucent glass with a soft reflection on each shoulder.
-    float3 c = float3(.018, .001, .005) + float3(.118, .005, .014) * (.45f + .4f * x);
-    c += float3(.24, .044, .054) * exp(-9.f * edge) * smoothstep(.2f, .72f, -x);
-    float3 wine = mix(float3(.69, .0075, .026), float3(.19, .0009, .009), smoothstep(.0f, .45f, depth));
-    wine += red * .30f * exp(-abs(h.y - .277f) * 14.f);
-    wine *= .54f + .46f * smoothstep(.0f, .096f, edge);
-    float3 face = mix(float3(1, .039, .055), float3(1, .30, .23), saturate(.48f - x * .48f));
-    wine = mix(wine, face, 1.f - smoothstep(-.004f, .005f, depth - lip));
-    c = mix(c, wine + light * (.43f * ridge + .49f * spec), wet);
-    // Two curved light sources reflected by the outer glass.
-    float left = smoothstep(.18f, .31f, -h.x + .19f * neck) * smoothstep(.21f, .31f, uv.y) * (1.f - smoothstep(.50f, .57f, uv.y));
-    float right = smoothstep(.1f, .23f, h.x) * smoothstep(.60f, .68f, uv.y) * (1.f - smoothstep(.80f, .85f, uv.y));
-    float shine = exp(-pow(abs(edge - .050f) * 84.f, 2.f)) * left + exp(-pow(abs(edge - .064f) * 82.f, 2.f)) * right;
-    c += float3(1, .72, .64) * shine * .89f;
-    c += float3(.97, .105, .094) * exp(-edge * 112.f);
-    c += float3(.53, .105, .09) * exp(-abs(edge - .029f) * 96.f) * smoothstep(.14f, .34f, h.y);
-    return quad_over(float4(c * cover, cover));
 }
 """

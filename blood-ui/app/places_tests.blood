@@ -1,0 +1,84 @@
+namespace nanokeep.app
+
+priv fn same(a: Place, b: Place) -> bool {
+    if a.trail != b.trail || a.cells.len() != b.cells.len() || a.list.nodes != b.list.nodes || a.crumbs.len() != b.crumbs.len() { return false }
+    for i in 0..a.cells.len() { if a.cells[i].node != b.cells[i].node || a.cells[i].rect != b.cells[i].rect { return false } }
+    for i in 0..a.crumbs.len() { if a.crumbs[i].label != b.crumbs[i].label { return false } }
+    true
+}
+
+priv fn catch_up(mut s: State) -> u64 {
+    let made: u64 = 0
+    while s.ahead() { made += 1; assert made < 200 }
+    made
+}
+
+priv fn calm(mut s: State) {
+    let now = s.places.now
+    s.places.all[now].liquid.rest()
+}
+
+test "every folder one click away is ready, and looks as if it were made on the click" {
+    let s = with_disk()
+    assert catch_up(mut s) > 0 && !s.ahead()
+    let folders: Vec<u32> = []
+    for c in s.here().cells { if c.depth == 0 && c.node != nanokeep.disk.REST && s.tree.is_dir(c.node) { folders.push(c.node) } }
+    assert folders.len() > 1
+    for node in folders {
+        assert s.places.nodes.contains(node)
+        let made = s.places.all.len()
+        s.look(node)
+        assert s.focus == node && s.places.all.len() == made && same(s.here(), place(s.tree, node, s.room, Liquid {}, true))
+        // The way back is ready as well, once there was time for it.
+        let _ = catch_up(mut s)
+        assert s.places.nodes.contains(0)
+        s.look(0)
+        let _ = catch_up(mut s)
+    }
+}
+
+test "a folder that was on the screen is made again before it is shown again" {
+    let s = with_disk()
+    let _ = catch_up(mut s)
+    let movies = s.here().cells[0].node
+    calm(mut s)
+    s.look(movies)
+    let _ = catch_up(mut s)
+    s.look(0)
+    assert s.here().liquid.moving
+}
+
+test "a folder that is not ready is made on the click" {
+    let s = with_disk()
+    let movies = s.here().cells[0].node
+    s.look(movies)
+    assert s.focus == movies && same(s.here(), place(s.tree, movies, s.room, Liquid {}, true))
+}
+
+test "another window size makes the folders again" {
+    let s = with_disk()
+    let _ = catch_up(mut s)
+    s.room = (500.0, 300.0)
+    s.remake()
+    assert s.places.all.len() == 1 && s.here().w == 500.0
+    let _ = catch_up(mut s)
+    s.look(s.here().cells[0].node)
+    assert s.here().w == 500.0 && s.here().h == 300.0
+}
+
+test "the pointer lights the folder under it and pushes only the Blood theme's liquid" {
+    let s = with_disk()
+    s.skin = true
+    calm(mut s)
+    let i: u64 = 0
+    while !s.here().liquid.holds(i) { i += 1; assert i < s.here().cells.len() }
+    let c = s.here().cells[i]
+    s.point(.Some(i), c.rect.x + 9.0, c.rect.y + 9.0)
+    assert s.over == .Some(s.here().cells[c.top.to_u64()].node) && s.here().liquid.moving
+    s.point(.None, 0.0, 0.0)
+    assert s.over is .None
+    s.wear(.Paper)
+    calm(mut s)
+    s.point(.Some(i), c.rect.x + 9.0, c.rect.y + 9.0)
+    assert s.over.is_some() && !s.here().liquid.moving
+}

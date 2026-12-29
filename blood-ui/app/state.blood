@@ -1,7 +1,5 @@
 namespace nanokeep.app
 
-/// Rows in the list beside the map.
-pub const LISTED: u64 = 40
 const DISK_BUDGET_NS: u64 = 20_000_000
 
 @derive(Copy, Eq) pub enum Page { Processes, Cleanup, Disk }
@@ -31,7 +29,10 @@ pub enum Msg {
     /// Shows a folder of the disk, or marks a file.
     Look { node: u32 }
     Up
-    Over { node: Option<u32> }
+    /// The pointer is over a cell of the map, at a point of the map.
+    Point { cell: Option<u64>, x: f32, y: f32 }
+    /// Time passes for the liquid.
+    Flow
     Find { text: str }
     /// Something was done to the list beside the map.
     Largest { event: hero.ListEvent }
@@ -68,9 +69,13 @@ pub struct State {
     pub room: (f32, f32) = map_size(WIDTH, HEIGHT)
     /// The folder that fills the map.
     pub focus: u32 = 0
-    pub place: Place = Place {}
+    pub places: Places = Places {}
+    /// This Mac can draw the liquid.
+    pub skin: bool = false
     pub marked: Option<u32> = .None
     pub over: Option<u32> = .None
+    /// Where the pointer was on the map.
+    pub pointer: Option<(f32, f32)> = .None
     pub find: str = ""
     pub hits: Listing = Listing {}
 }
@@ -131,21 +136,8 @@ pub fn State.take(mut s: State, move found: nanokeep.Found) -> bool {
     s.page == .Cleanup
 }
 
-/// Shows a folder on the Disk page and marks `file` in it.
-pub fn State.show_place(mut s: State, node: u32, file: Option<u32>) {
-    s.focus = node
-    s.over = .None
-    s.marked = file
-    s.place = place(s.tree, node, s.room.0, s.room.1)
-    if file is .Some(f) { let _ = s.place.list.items.selected.activate("$f", .Single, .Replace, true) }
-}
-
-pub fn State.look(mut s: State, node: u32) {
-    if !s.tree.is_dir(node) { s.show_place(s.tree.parent(node), .Some(node)); return }
-    s.find = ""
-    s.hits = Listing {}
-    s.show_place(node, .None)
-}
+/// The map is drawn as liquid.
+pub fn State.wet(s: State) -> bool { s.skin && s.coats[s.coat].palette == .Blood }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
@@ -181,16 +173,21 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Look { node } => s.look(node)
         .Up => s.show_place(if s.marked.is_some() { s.focus } else { s.tree.parent(s.focus) }, .None)
-        .Over { node } => { s.over = node }
+        .Point { cell, x, y } => s.point(cell, x, y)
+        .Flow => {
+            let now = s.places.now
+            let _ = s.places.all[now].liquid.flow(1.0 / 60.0)
+        }
         .Find { text } => {
             s.find = move text
-            s.hits = listing(s.tree, s.tree.search(s.find, LISTED), true)
+            s.search()
         }
         .Largest { event } => {
             let found = !s.find.is_empty()
-            if event is .Pick(i) { s.look(if found { s.hits.nodes[i] } else { s.place.list.nodes[i] }) }
+            let now = s.places.now
+            if event is .Pick(i) { s.look(if found { s.hits.nodes[i] } else { s.places.all[now].list.nodes[i] }) }
             else if found { let _ = s.hits.items.apply(event, mut cmds) }
-            else { let _ = s.place.list.items.apply(event, mut cmds) }
+            else { let _ = s.places.all[now].list.items.apply(event, mut cmds) }
         }
         .ReadDisk => { if !s.reading { s.ask_disk = true } }
     }
@@ -201,15 +198,18 @@ pub fn State.start_disk(mut s: State) {
     s.tree = nanokeep.disk.Tree.new(s.home)
     s.ask_disk = false
     s.reading = true
-    s.look(0)
+    s.focus = 0
+    s.marked = .None
+    s.find = ""
+    s.hits = Listing {}
+    s.remake()
 }
 
 /// Merges what the disk reader found. True when the screen has to be drawn again.
 pub fn State.take_disk(mut s: State, found: std.sync.Channel<nanokeep.disk.News>) -> bool {
     if !s.reading || found.len() == 0 { return false }
     if s.tree.take(found, DISK_BUDGET_NS) { s.reading = false }
-    if !s.find.is_empty() { s.hits = listing(s.tree, s.tree.search(s.find, LISTED), true) }
-    let marked = s.marked
-    s.show_place(s.focus, marked)
+    s.search()
+    s.remake()
     s.page == .Disk
 }
