@@ -31,6 +31,8 @@ pub const LEVELS: u64 = 4
 pub struct Coat {
     pub palette: Palette
     pub theme: hero.theme.Theme
+    /// `hero.table` 0.2.0 lights every row when the pointer is over one of them. In this theme that light is the table's own colour.
+    pub table: hero.theme.Theme
     /// A folder drawn with its contents inside.
     pub open: [hero.core.RgbaColor; 4]
     /// A folder drawn as one cell.
@@ -90,7 +92,7 @@ priv fn tint(t: hero.theme.Theme, toward: hero.core.RgbaColor, part: f32) -> her
 
 pub fn Palette.coat(p: Palette) -> Coat {
     let t = p.theme()
-    let coat = Coat { palette: p, theme: t.clone(), open: [t.surface; 4], folder: [t.surface; 4], file: [t.surface; 4], rest: t.surface_secondary }
+    let coat = Coat { palette: p, theme: t.clone(), table: hero.theme.Theme { default: t.surface, default_hover: .Some(t.surface), ..t.clone() }, open: [t.surface; 4], folder: [t.surface; 4], file: [t.surface; 4], rest: t.surface_secondary }
     let plain = hero.core.mix_oklab(t.muted, t.accent, 0.18)
     for d in 0..LEVELS {
         let more = d.to_f32() * 0.06
