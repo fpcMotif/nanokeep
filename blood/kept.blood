@@ -19,30 +19,29 @@ priv struct Saved {
     lines: Vec<Line>,
 }
 
-/// Remembers a result in `file`, for this user only. A scan is just as good if that fails.
-priv fn remember(file: str, move lines: Vec<Line>, at: i64) needs { std.sys.Fs } {
-    let .Some(folder) = above(file) else { return }
-    std.sys.Fs.create_dir_mode(folder, 0o700) catch { _ => {} }
+/// Remembers a result in `file`, for this user only.
+priv fn remember(file: str, move lines: Vec<Line>, at: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(folder) = above(file) else { fail std.sys.io(.NotFound, file) }
+    if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 0o700)? }
     let text = std.json.encode(Saved { version: VERSION, at, lines })
-    try {
-        let f = std.sys.AtomicFile.create(file, 0o600)?
-        f.write_all(std.bytes.of_str(text)) catch {
-            _ => {
-                (move f).abort()
-                return
-            },
-        }
-        (move f).commit()?
-    } catch { _ => {} }
+    let out = std.sys.AtomicFile.create(file, 0o600)?
+    {
+        errdefer std.sys.AtomicFile.abort(move out)
+        out.write_all(std.bytes.of_str(text))?
+    }
+    std.sys.AtomicFile.commit(move out)?
 }
 
 /// The result that `file` remembers, or `.None` if there is none that this version could have written.
 pub fn kept(file: str) -> Option<Kept> needs { std.sys.Fs } {
-    try { kept_in(std.sys.Fs.read_regular_bounded_nofollow(file, LONGEST_RESULT)?.to_str()?) } catch { _ => .None }
+    try { kept_in(std.sys.Fs.read_regular_bounded_nofollow(file, LONGEST_RESULT)?.to_str()?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
 }
 
 priv fn kept_in(text: str) -> Option<Kept> {
-    let Saved { version, at, lines: old } = std.json.decode<Saved>(text) catch { _ => return .None }
+    let Saved { version, at, lines: old } = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return .None }
     let lines = waiting_lines()
     if version != VERSION || old.len() != lines.len() || at < 0 || at > MOST.to_i64() { return .None }
     let i: u64 = 0

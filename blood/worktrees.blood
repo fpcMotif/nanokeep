@@ -111,7 +111,7 @@ priv fn git(tool: str, dir: str, words: Vec<str>) -> Option<str> needs { std.sys
     for w in words { std.sys.arg(mut cmd, w) }
     cmd.env = .Some(["LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"])
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
-    let ended = child.wait_within(GIT_LIMIT_NS) catch { _ => .None }
+    let ended = child.wait_within(GIT_LIMIT_NS) catch { std.sys.IoError { .. } => .None }
     if ended.is_none() {
         (move child).abort()
         return .None
@@ -161,10 +161,10 @@ priv fn is_spare(tool: str, t: Linked) -> Option<bool> needs { std.sys.Process }
 
 priv fn check(tool: str, t: Linked) -> Gathered needs { std.os.Libc, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
     let g = Gathered.new()
-    let there = try { is_folder(std.os.lstat(t.path)?) } catch { _ => false }
+    let there = try { is_folder(std.os.lstat(t.path)?) } catch { std.os.Errno { .. } => false }
     // Git writes zeros for a branch that has no commit yet.
     if t.blocked || !there || t.head.replace("0", "").is_empty() { return g }
-    match is_spare(tool, t) catch { _ => .None } {
+    match is_spare(tool, t) catch { std.sys.IoError { .. } => .None } {
         .None => g.skip(t.path, "git could not check it"),
         .Some(false) => {},
         .Some(true) => {
@@ -185,7 +185,7 @@ pub fn spare_worktrees(home: str) -> Gathered needs { std.os.Libc, std.sys.Fs, s
             return g
         },
     }
-    let lists = std.tasks.par_map_dynamic(repos, 1, |r: Repo| -> Option<str> { git(tool, r.dir, ["worktree", "list", "--porcelain", "-z"]) catch { _ => .None } })
+    let lists = std.tasks.par_map_dynamic(repos, 1, |r: Repo| -> Option<str> { git(tool, r.dir, ["worktree", "list", "--porcelain", "-z"]) catch { std.sys.IoError { .. } => .None } })
     let trees: Vec<Linked> = []
     for i in 0..repos.len() {
         let .Some(text) = lists[i] else {

@@ -7,7 +7,7 @@ pub struct Ident {
 }
 
 pub fn follow(path: str) -> Option<std.sys.CStat> needs { std.os.Libc } {
-    try { .Some(std.os.stat_bytes(std.bytes.of_str(path))?) } catch { _ => .None }
+    try { .Some(std.os.stat_bytes(std.bytes.of_str(path))?) } catch { std.os.Errno { .. } => .None }
 }
 
 pub fn ident(st: std.sys.CStat) -> Ident {
@@ -52,7 +52,7 @@ pub fn tidy(path: str) -> str {
 
 pub fn above(path: str) -> Option<str> {
     let names = parts(path)
-    let _ = names.pop() catch { _ => return .None }
+    let _ = names.pop() catch { NotFound {} => return .None }
     .Some("/${std.text.join(names, "/")}")
 }
 

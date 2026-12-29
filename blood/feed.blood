@@ -133,14 +133,14 @@ pub fn feed(from: Start, found: std.sync.Channel<Found>) needs { std.os.Libc, st
 /// `bell` after everything it sends, unless that is negative, to wake a window that waits for events.
 pub fn feed_on_request(from: Start, asks: std.sync.Channel<bool>, found: std.sync.Channel<Found>, bell: i32) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
     while !found.is_closed() {
-        let _ = asks.recv() catch { _ => return }
+        let _ = asks.recv() catch { std.sync.ChannelClosed {} => return }
         feed_once(from, found, bell)
     }
 }
 
 priv fn tell(found: std.sync.Channel<Found>, bell: i32, move news: Found) needs { std.os.Libc } {
     let _ = found.try_send(news)
-    if bell >= 0 { std.os.write_raw_all(bell, [1]) catch { _ => {} } }
+    if bell >= 0 { std.os.write_raw_all(bell, [1]) catch { std.os.Errno { .. } => return } }
 }
 
 priv fn feed_once(from: Start, found: std.sync.Channel<Found>, bell: i32) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
@@ -171,6 +171,6 @@ priv fn feed_once(from: Start, found: std.sync.Channel<Found>, bell: i32) needs 
         if left > 0 { (move work).cancel() } else { (move work).join_ok() }
     }
     if left > 0 { return }
-    if !from.keep.is_empty() { remember(from.keep, lines, now) }
+    let _ = !from.keep.is_empty() && try { remember(from.keep, lines, now)?; true } catch { std.sys.IoError { .. } => false }
     tell(found, bell, .Done)
 }

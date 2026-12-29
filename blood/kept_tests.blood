@@ -23,8 +23,8 @@ test "the last result comes back as it was" {
         let folder = dir.join("own")?
         let file = dir.join("own/last.json")?
         assert kept(file).is_none()
-        remember(file, waiting_lines(), 1)
-        remember(file, result(), AT)
+        remember(file, waiting_lines(), 1)?
+        remember(file, result(), AT)?
         let back = kept(file) ?? Kept { lines: [], at: 0 }
         assert back.at == AT && back.lines == result()
         assert std.sys.stat_mode(std.os.lstat(file)?) & 0o777 == 0o600
@@ -39,7 +39,7 @@ test "the last result comes back as it was" {
 
 test "a result that can't be written is no error" {
     provide { std.sys.Host } {
-        remember("/dev/null/nanokeep/last.json", result(), AT)
+        assert (try remember("/dev/null/nanokeep/last.json", result(), AT)) is .Err(_)
         assert kept("/dev/null/nanokeep/last.json").is_none()
         assert kept("/dev").is_none()
         assert kept("").is_none()

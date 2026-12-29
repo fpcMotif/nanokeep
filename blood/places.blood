@@ -97,8 +97,8 @@ priv fn temporary_folder(tmpdir: str, home: str, mut g: Gathered) -> Option<str>
         g.skip(tmpdir, "is not an absolute path")
         return .None
     }
-    let resolved = std.sys.Fs.resolve(tmpdir) catch { _ => return .None }
-    let house = std.sys.Fs.resolve(home) catch { _ => return .None }
+    let resolved = std.sys.Fs.resolve(tmpdir) catch { std.sys.IoError { .. } => return .None }
+    let house = std.sys.Fs.resolve(home) catch { std.sys.IoError { .. } => return .None }
     let .Some(tmp_line) = lineage(resolved) else { return .None }
     let .Some(home_line) = lineage(house) else { return .None }
     if tmp_line.contains(home_line[0]) {
@@ -110,7 +110,7 @@ priv fn temporary_folder(tmpdir: str, home: str, mut g: Gathered) -> Option<str>
         return .None
     }
     let plain = tidy(tmpdir)
-    let linked = try { is_link(std.os.lstat(plain)?) } catch { _ => true }
+    let linked = try { is_link(std.os.lstat(plain)?) } catch { std.os.Errno { .. } => true }
     if linked { .Some(resolved) } else { .Some(plain) }
 }
 

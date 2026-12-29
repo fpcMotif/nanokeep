@@ -133,7 +133,7 @@ priv fn show(sections: Vec<Section>, home: str, a: Args) needs { std.sys.Stdio }
         for s in sections { out.push(section_text(s, home, a.all)) }
         out.push("\n${row("Total", [human(bytes), counted(files, "file", "files")])}\nNothing was changed.\n")
     }
-    std.sys.Stdio.write_out(out) catch { _ => {} }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return }
 }
 
 pub fn run(a: Args) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } fails { Fault, cli.Usage } {
