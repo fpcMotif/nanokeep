@@ -2,11 +2,13 @@ namespace nanokeep
 
 /// How many of the largest items a line carries to the screen.
 pub const TOP_ITEMS: u64 = 6
+/// How often a running scan looks whether somebody still wants it.
+const LOOK_NS: u64 = 20000000
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum LineState { Waiting, Ready, NoAccess }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Top {
     pub path: str,
     pub bytes: u64,
@@ -14,7 +16,7 @@ pub struct Top {
 }
 
 /// One cleanup category as both screens show it.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Line {
     pub name: str,
     pub title: str,
@@ -50,7 +52,7 @@ pub fn line_of(s: Section, home: str) -> Line {
     }
     Line {
         name: s.category.name.clone(), title: s.category.title.clone(),
-        state: if s.denied && s.items.is_empty() { .NoAccess } else { .Ready },
+        state: if s.unknown() { .NoAccess } else { .Ready },
         bytes: s.bytes(), files: s.files(), count: s.items.len(), blocked: s.denied, skipped: s.skipped.len(),
         picked: s.category.preselected, top,
     }
@@ -121,35 +123,60 @@ pub fn lines_text(lines: [Line]) -> str {
 pub struct Start {
     pub home: str,
     pub tmpdir: str,
+    /// The file that remembers the last complete result. Empty means that nothing is written.
+    pub keep: str = "",
 }
 
 pub fn start() -> Start needs { std.sys.Env } {
     Start { home: std.sys.Env.var("HOME") ?? "", tmpdir: std.sys.Env.var("TMPDIR") ?? "" }
 }
 
-/// Reads the categories one after another and sends each as soon as it is known.
-/// Closing `found` stops it before the next category.
-pub fn feed(from: Start, found: std.sync.Channel<Found>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+/// Reads all categories at the same time and sends each as soon as it is known.
+/// Closing `found` stops it.
+pub fn feed(from: Start, found: std.sync.Channel<Found>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } { feed_once(from, found, -1) }
+
+/// Scans each time something arrives in `asks`, until `asks` or `found` closes. Writes one byte to
+/// `bell` after everything it sends, unless that is negative, to wake a window that waits for events.
+pub fn feed_on_request(from: Start, asks: std.sync.Channel<bool>, found: std.sync.Channel<Found>, bell: i32) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    while !found.is_closed() {
+        let _ = asks.recv() catch { _ => return }
+        feed_once(from, found, bell)
+    }
+}
+
+priv fn tell(found: std.sync.Channel<Found>, bell: i32, move news: Found) needs { std.os.Libc } {
+    let _ = found.try_send(news)
+    if bell >= 0 { std.os.write_raw_all(bell, [1]) catch { _ => {} } }
+}
+
+priv fn feed_once(from: Start, found: std.sync.Channel<Found>, bell: i32) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
     if !from.home.starts_with("/") {
-        let _ = found.try_send(.Failed { why: "HOME is not set to an absolute path" })
+        tell(found, bell, .Failed { why: "HOME is not set to an absolute path" })
         return
     }
     let home = tidy(from.home)
     let now = std.sys.Clock.wall().ns / 1000000000
-    let at: u64 = 0
-    for c in move catalog() {
-        if found.is_closed() { return }
-        let _ = found.try_send(.Line { at, line: line_of(read_category(c, home, from.tmpdir, now), home) })
-        at += 1
+    let all = catalog()
+    let lines = waiting_lines()
+    let left = lines.len()
+    let read: std.sync.Channel<(u64, Line)> = std.sync.Channel.unbounded()
+    defer (move read).release()
+    scope {
+        let work = fork {
+            std.tasks.parallel_for(all.len(), |i: u64| -> () { let _ = read.send((i, line_of(read_category(all[i], home, from.tmpdir, now), home))) })
+        }
+        while left > 0 && !found.is_closed() {
+            let got = read.recv_timeout(LOOK_NS)
+            // A stopped scan sends what it has, and that is no result.
+            if std.tasks.scope_cancelled() { break }
+            let .Ok((at, line)) = got else { continue }
+            lines[at] = line.clone()
+            tell(found, bell, .Line { at, line })
+            left -= 1
+        }
+        if left > 0 { (move work).cancel() } else { (move work).join_ok() }
     }
-    let _ = found.try_send(.Done)
-}
-
-/// Waits for a scan each time something arrives in `asks`, until it closes.
-pub fn feed_on_request(from: Start, asks: std.sync.Channel<bool>, found: std.sync.Channel<Found>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
-    loop {
-        let _ = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
-        feed(from, found)
-        continue()
-    }
+    if left > 0 { return }
+    if !from.keep.is_empty() { remember(from.keep, lines, now) }
+    tell(found, bell, .Done)
 }

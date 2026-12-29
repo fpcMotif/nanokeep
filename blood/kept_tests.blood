@@ -1,0 +1,103 @@
+namespace nanokeep
+
+const AT: i64 = 1766995200
+
+/// A complete result in which no two lines are alike.
+priv fn result() -> Vec<Line> {
+    let lines = waiting_lines()
+    for i in 0..lines.len() {
+        let top: Vec<Top> = []
+        for k in 0..std.num.min(i, TOP_ITEMS) { top.push(Top { path: "~/a \"b\" $k", bytes: 90 - k, whole: k != 1 }) }
+        let state: LineState = if i == 0 { .NoAccess } else { .Ready }
+        accept(mut lines, i, Line { name: lines[i].name.clone(), title: lines[i].title.clone(), state, bytes: i * 1000, files: i * 3, count: i, blocked: i % 4 == 0, skipped: i % 3, top })
+    }
+    lines
+}
+
+priv fn saved(move lines: Vec<Line>) -> str { std.json.encode(Saved { version: VERSION, at: AT, lines }) }
+
+test "the last result comes back as it was" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        let folder = dir.join("own")?
+        let file = dir.join("own/last.json")?
+        assert kept(file).is_none()
+        remember(file, waiting_lines(), 1)
+        remember(file, result(), AT)
+        let back = kept(file) ?? Kept { lines: [], at: 0 }
+        assert back.at == AT && back.lines == result()
+        assert std.sys.stat_mode(std.os.lstat(file)?) & 0o777 == 0o600
+        assert std.sys.stat_mode(std.os.lstat(folder)?) & 0o777 == 0o700
+        let names = std.os.DirFd.open_dir(folder)?
+        defer std.os.DirFd.close_quiet(move names)
+        let files: u64 = 0
+        for e in names.list_dir()? { if e.kind is .File { files += 1 } }
+        assert files == 1
+    }
+}
+
+test "a result that can't be written is no error" {
+    provide { std.sys.Host } {
+        remember("/dev/null/nanokeep/last.json", result(), AT)
+        assert kept("/dev/null/nanokeep/last.json").is_none()
+        assert kept("/dev").is_none()
+        assert kept("").is_none()
+    }
+}
+
+test "what the user picked is not remembered" {
+    let lines = result()
+    for i in 0..lines.len() { lines[i].picked = !lines[i].picked }
+    let back = kept_in(saved(lines)) ?? Kept { lines: [], at: 0 }
+    assert back.lines == result()
+}
+
+test "a damaged file is no result and stops nothing" {
+    let text = saved(result())
+    for n in 0..text.len() { assert kept_in(text[0..n]).is_none() }
+    for n in 0..text.len() {
+        for wrong in ["9", "-", "\"", "}", " ", "x"] {
+            let lines = (kept_in("${text[0..n]}$wrong${text[n + 1..text.len()]}") ?? Kept { lines: [], at: 0 }).lines
+            for i in 0..lines.len() { lines[i].picked = true }
+            let _ = lines_text(lines)
+        }
+    }
+}
+
+test "another version or another catalog is no result" {
+    let text = saved(result())
+    assert kept_in(text).is_some()
+    assert kept_in(text.replace("\"version\":$VERSION", "\"version\":${VERSION + 1}")).is_none()
+    assert kept_in(text.replace("\"caches\"", "\"cache\"")).is_none()
+    assert kept_in(text.replace("\"Package caches\"", "\"Packages\"")).is_none()
+    let fewer = result()
+    let _ = fewer.pop()?
+    assert kept_in(saved(move fewer)).is_none()
+    let swapped = result()
+    let first = swapped[1].clone()
+    swapped[1] = swapped[2].clone()
+    swapped[2] = move first
+    assert kept_in(saved(move swapped)).is_none()
+}
+
+/// Whether a result still counts after one of its lines was changed.
+priv fn with(change: |mut Line| -> ()) -> bool {
+    let lines = result()
+    change(mut lines[5])
+    kept_in(saved(move lines)).is_some()
+}
+
+test "a line that no scan could have made is no result" {
+    let most: u64 = 18446744073709551615
+    assert with(|mut l: Line| -> () { l.bytes += 1 })
+    assert !with(|mut l: Line| -> () { l.state = .Waiting })
+    assert !with(|mut l: Line| -> () { l.bytes = most })
+    assert !with(|mut l: Line| -> () { l.files = most })
+    assert !with(|mut l: Line| -> () { l.count = 4 })
+    assert !with(|mut l: Line| -> () { l.count = most })
+    assert !with(|mut l: Line| -> () { l.skipped = most })
+    assert !with(|mut l: Line| -> () { l.top[0].bytes = most })
+    assert !with(|mut l: Line| -> () { l.top[0].path = "~/a\nb" })
+    assert kept_in(saved(result()).replace("\"at\":$AT", "\"at\":-9223372036854775808")).is_none()
+}
