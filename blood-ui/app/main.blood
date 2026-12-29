@@ -121,7 +121,8 @@ pub fn main() -> u8 {
         let (ear, bell) = bell()
         let s = State { me: Kernel.uid(), page, home: home.clone(), ear, now: std.time.wall_ns() / 1_000_000_000 }
         if !posed {
-            if Palette.parse(try { std.sys.Fs.read_text(theme_file)? } catch { _ => "" }) is .Some(p) { s.wear(p) }
+            let word: Option<str> = try std.sys.Fs.read_text(theme_file)
+            if Palette.parse(word ?? "") is .Some(p) { s.wear(p) }
             from.keep = "$last_results/cleanup"
             if nanokeep.kept(from.keep) is .Some(last) {
                 s.lines_at = last.at
@@ -179,8 +180,8 @@ priv fn keep(file: str, word: str) needs { std.sys.Fs } {
         if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
         std.sys.Fs.write_atomic(file, word)?
     } catch {
-        std.sys.IoError { .. } => {}
-        NotFound {} => {}
+        std.sys.IoError { .. } => return
+        NotFound {} => return
     }
 }
 

@@ -15,7 +15,7 @@ pub extern service Mac {
 pub fn bell() -> (i32, i32) needs { Mac, std.os.Libc } {
     let ends: [i32; 2] = [-1, -1]
     if Mac.pipe(mut ends) != 0 { return (-1, -1) }
-    for end in ends { std.os.fcntl_nonblocking(end, true) catch { std.os.Errno { .. } => {} } }
+    for end in ends { std.os.fcntl_nonblocking(end, true) catch { std.os.Errno { .. } => return (-1, -1) } }
     (ends[0], ends[1])
 }
 

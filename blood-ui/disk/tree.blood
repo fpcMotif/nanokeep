@@ -65,7 +65,7 @@ priv fn Tree.add_folder(mut d: Tree, b: Batch, l: Listed) -> bool {
         let at = d.names.len().to_u32()
         d.names.push_bytes(b.names.view_range(kid.name_at.to_u64(), kid.name_at.to_u64() + kid.name_len.to_u64()))
         let c = kid.id.to_u64()
-        while d.nodes.len() <= c { d.nodes.push(Node {}) }
+        for _ in d.nodes.len()..c + 1 { d.nodes.push(Node {}) }
         d.nodes[c] = Node { bytes: kid.bytes, parent: l.id, next: d.nodes[i].first, name_at: at, name_len: kid.name_len, dir: kid.dir, known: true }
         d.nodes[i].first = kid.id
         sum += kid.bytes

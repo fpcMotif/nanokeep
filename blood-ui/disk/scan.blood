@@ -34,7 +34,7 @@ pub shareable extern service Folder {
 }
 
 /// One entry of a folder. Its name is `raw[name_at..name_end]`.
-priv struct Entry {
+@derive(Copy) priv struct Entry {
     end: u64
     name_at: u64 = 0
     name_end: u64 = 0

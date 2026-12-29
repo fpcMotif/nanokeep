@@ -45,7 +45,8 @@ pub fn serve(root: str, file: str, asks: std.sync.Channel<Ask>, stop: std.sync.A
         })
         if stop.load(.Acquire) { continue() }
         let done = (move d).settle(seconds_now())
-        let _ = try done.save(file)
+        // The next start reads the disk again if this did not work.
+        let _ = try { done.save(file)?; true } catch { std.sys.IoError { .. } => false }
         tell(news, bell, .Done(move done))
         shown = true
         continue()
