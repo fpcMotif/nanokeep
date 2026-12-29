@@ -14,7 +14,7 @@ priv const DATALESS: u32 = 0x4000_0000
 @repr(C) @derive(Copy) priv struct Want {
     groups: u16 = 5
     reserved: u16 = 0
-    /// Returned attributes, error, name, object type, flags and inode.
+    /// Returned attributes, error, name, device, object type, modification time, flags and inode.
     common: u32 = 0xA204_0009
     volume: u32 = 0
     /// Mount status.
@@ -28,7 +28,7 @@ priv const DATALESS: u32 = 0x4000_0000
 /// Do not follow links, and allow the attributes in `Want.more`.
 priv const OPTIONS: u64 = 0x21
 
-/// Lists a folder with sizes, hundreds of entries per call.
+/// Lists a folder with sizes and times, hundreds of entries per call.
 pub shareable extern service Folder {
     priv fn read_some(fd: i32, mut want: Want, mut out: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
 }

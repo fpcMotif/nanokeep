@@ -1,11 +1,6 @@
 /// The tree of a folder with its sizes, complete or still growing. Adapted from leech.
-///
-/// While a read runs, nodes are numbered as they were found and a folder's children are linked
-/// in any order. `settle` renumbers the finished tree: folders nearer to the root come first, the
-/// children of one folder stand together, largest first, and the names follow in the same order.
 namespace nanokeep.disk
 
-/// 32 bytes, the same in memory and in the file.
 @repr(C) @derive(Copy, Eq) struct Node {
     /// Bytes in and below the node.
     bytes: u64 = 0
@@ -32,7 +27,6 @@ pub struct Tree {
     pub denied: u64 = 0
     /// Folders left out: other disks, and contents that are only in the cloud.
     pub skipped: u64 = 0
-    /// Seconds since 1970 when the read finished, 0 while the tree grows.
     pub at: i64 = 0
 }
 
@@ -113,7 +107,6 @@ priv fn Tree.add_bytes(mut d: Tree, node: u32, bytes: u64) {
     }
 }
 
-/// Renumbers a finished tree. Children of the same size are ordered by name.
 pub fn Tree.settle(move d: Tree, at: i64) -> Tree {
     let nodes: Vec<Node> = Vec.with_capacity(d.nodes.len())
     let names = std.bytes.Bytes.with_capacity(d.names.len())
@@ -121,7 +114,6 @@ pub fn Tree.settle(move d: Tree, at: i64) -> Tree {
     let kids: Vec<u32> = []
     let i: u64 = 0
     while i < nodes.len() {
-        // Until its turn comes, a node still holds the old number of its first child.
         let c = nodes[i].first
         while c != NONE { kids.push(c); c = d.nodes[c.to_u64()].next }
         kids.sort_unstable_by() { a, b => d.nodes[b.to_u64()].bytes.cmp(d.nodes[a.to_u64()].bytes).then(std.bytes.cmp(d.raw_name(a), d.raw_name(b))) }
@@ -160,7 +152,6 @@ pub fn Tree.below(d: Tree, node: u32) -> str {
     out
 }
 
-/// The node of a path that `below` wrote, or the nearest folder on the way that is still there.
 pub fn Tree.find(d: Tree, below: str) -> u32 {
     let at: u32 = 0
     for part in below.split("/") {
@@ -182,34 +173,31 @@ pub fn Tree.trail(d: Tree, node: u32) -> Vec<u32> {
     out
 }
 
-/// True when `want` starts at `at`.
-priv fn starts(text: [u8], at: u64, want: [u8]) -> bool {
-    for j in 0..want.len { if std.text.ascii_lower(text[at + j]) != want[j] { break false } } else { true }
+priv fn starts_at(name: [u8], at: u64, want: [u8]) -> bool {
+    for j in 0..want.len { if std.text.ascii_lower(name[at + j]) != want[j] { break false } } else { true }
 }
 
-/// True when `text` holds `want`, which must already be in lower case. Only A to Z are folded.
-priv fn holds(text: [u8], want: [u8]) -> bool {
+/// True when `name` holds `want`, which must already be in lower case. Only A to Z are folded.
+priv fn holds(name: [u8], want: [u8]) -> bool {
     let last = want.len - 1
     let at: u64 = 0
-    // Sixteen places at once: only where the first and the last letter fit can it start.
-    while at + last + 16 <= text.len {
-        let fits = (std.simd.u8x16.load_slice(text, at).to_ascii_lower() == want[0]) & (std.simd.u8x16.load_slice(text, at + last).to_ascii_lower() == want[last])
-        let bits = fits.bitmask()
+    while at + last + 16 <= name.len {
+        let first_and_last_fit = (std.simd.u8x16.load_slice(name, at).to_ascii_lower() == want[0]) & (std.simd.u8x16.load_slice(name, at + last).to_ascii_lower() == want[last])
+        let bits = first_and_last_fit.bitmask()
         while bits != 0 {
-            if starts(text, at + bits.trailing_zeros().to_u64(), want) { return true }
+            if starts_at(name, at + bits.trailing_zeros().to_u64(), want) { return true }
             bits &= bits - 1
         }
         at += 16
     }
-    while at + last < text.len {
-        if starts(text, at, want) { return true }
+    while at + last < name.len {
+        if starts_at(name, at, want) { return true }
         at += 1
     }
     false
 }
 
-/// How many nodes a search looks at together.
-priv const RUN: u64 = 256
+priv const SEARCHED_TOGETHER: u64 = 256
 
 /// The `most` largest folders and files whose own name holds `query`.
 pub fn Tree.search(d: Tree, query: str, most: u64) -> Vec<Part> {
@@ -219,10 +207,9 @@ pub fn Tree.search(d: Tree, query: str, most: u64) -> Vec<Part> {
     let least: u64 = 0
     let from: u64 = 1
     while from < d.nodes.len() {
-        let end = std.num.min(from + RUN, d.nodes.len())
-        // The names of a settled tree stand in the order of its nodes, so one look at all of them can rule out the run.
-        let (a, z) = (d.nodes[from], d.nodes[end - 1])
-        if d.at != 0 && !holds(d.names.view_range(a.name_at.to_u64(), z.name_at.to_u64() + z.name_len.to_u64()), want) { from = end; continue }
+        let end = std.num.min(from + SEARCHED_TOGETHER, d.nodes.len())
+        let (first, last) = (d.nodes[from], d.nodes[end - 1])
+        if d.at != 0 && !holds(d.names.view_range(first.name_at.to_u64(), last.name_at.to_u64() + last.name_len.to_u64()), want) { from = end; continue }
         for i in from..end {
             let n = d.nodes[i]
             if !n.known || n.bytes <= least { continue }

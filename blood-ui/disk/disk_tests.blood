@@ -36,8 +36,8 @@ test "search finds what a look at every name finds" {
     for i in 1..3000u32 {
         roll = std.hash.mix64(roll)
         let name = ""
-        // Mostly short names, and some that are longer than the sixteen places looked at together.
-        for _ in 0..1 + (if roll % 4 == 0 { roll >> 8 & 63 } else { roll >> 8 & 7 }) { roll = std.hash.mix64(roll); name.push(letters[roll % letters.len()]) }
+        let (long, short) = (1 + (roll >> 8 & 63), 1 + (roll >> 8 & 7))
+        for _ in 0..if roll % 4 == 0 { long } else { short } { roll = std.hash.mix64(roll); name.push(letters[roll % letters.len()]) }
         kid(mut b, i, name, false, roll >> 20 & 1023)
     }
     b.listed.push(listed(b, 0, 0, 0))
@@ -83,7 +83,6 @@ test "cells cover the map in proportion and stay inside it" {
     assert cells(d, 0, 0.0, 0.0).is_empty() && cells(Tree.new("/x"), 0, 100.0, 100.0).is_empty()
 }
 
-/// A made-up tree of up to `folders` folders. No two files have the same size.
 priv fn grown(seed: u64, folders: u64) -> Tree {
     let d = Tree.new("/x")
     let roll = seed * 2 + 1
@@ -147,7 +146,6 @@ test "a path leads to its node, or to the nearest folder that is left" {
     assert d.find("Gone/deeper") == 0 && d.find("") == 0 && d.find("movies") == 0
 }
 
-/// Every cell of the map as text, with its path in place of its number.
 priv fn drawn(d: Tree) -> Vec<str> {
     [
         "${if c.node == REST { "rest" } else { d.below(c.node) }} ${c.bytes} ${c.rect.x} ${c.rect.y} ${c.rect.w} ${c.rect.h} ${c.depth} ${c.top} ${c.group} ${c.head}"
@@ -166,7 +164,6 @@ test "a settled tree draws the same map" {
     assert seen > 1000
 }
 
-/// Folders that each hold a large file and a few that are only just worth a cell on a map of `area`.
 priv fn skewed(seed: u64, area: u64) -> Tree {
     let d = Tree.new("/x")
     let roll = seed
@@ -185,8 +182,7 @@ priv fn skewed(seed: u64, area: u64) -> Tree {
     d
 }
 
-/// The last cell that holds the point, found by looking at every cell.
-priv fn scanned(cs: Vec<Cell>, x: f32, y: f32) -> Option<u64> {
+priv fn hit_by_looking_at_all(cs: Vec<Cell>, x: f32, y: f32) -> Option<u64> {
     let found: Option<u64> = .None
     for i in 0..cs.len() {
         let r = cs[i].rect
@@ -197,33 +193,32 @@ priv fn scanned(cs: Vec<Cell>, x: f32, y: f32) -> Option<u64> {
 
 test "the cell under a point is the one a look at every cell finds" {
     let roll: u64 = 1
-    // Cells widened to a whole point, and cells that rounding pushed out of their frame.
-    let (points, thin, outside): (u64, u64, u64) = (0, 0, 0)
+    let (points, widened, outside_frame): (u64, u64, u64) = (0, 0, 0)
     for seed in 0..60 {
         for (w, h) in [(612.0f32, 592.0f32), (1500.0, 900.0), (6000.0, 5000.0), (90.0, 700.0), (5.0, 500.0)] {
             let d = if seed % 2 == 0 { grown(seed, 300) } else { skewed(seed, (w * h).to_u64()) }
             let cs = cells(d, 0, w, h)
             for i in 0..cs.len() {
                 let r = cs[i].rect
-                if r.w == 1.0 || r.h == 1.0 { thin += 1 }
-                for k in 0..i { if cs[k].group && cs[k].end.to_u64() > i && (r.x + r.w > cs[k].rect.x + cs[k].rect.w || r.y + r.h > cs[k].rect.y + cs[k].rect.h) { outside += 1 } }
+                if r.w == 1.0 || r.h == 1.0 { widened += 1 }
+                for k in 0..i { if cs[k].group && cs[k].end.to_u64() > i && (r.x + r.w > cs[k].rect.x + cs[k].rect.w || r.y + r.h > cs[k].rect.y + cs[k].rect.h) { outside_frame += 1 } }
             }
             for i in 0..400 {
                 roll = std.hash.mix64(roll)
                 let x = (roll & 0xFFFF).to_f32() * w * 1.02 / 65536.0
                 let y = (roll >> 16 & 0xFFFF).to_f32() * h * 1.02 / 65536.0
-                if i % 2 == 0 && !cs.is_empty() {
-                    // Close to a corner of some cell.
+                let near_a_corner = i % 2 == 0 && !cs.is_empty()
+                if near_a_corner {
                     let r = cs[(roll >> 32) % cs.len()].rect
                     x = r.x + (if (roll & 1) == 0 { 0.0 } else { r.w }) + (roll >> 1 & 15).to_f32() * 0.25 - 2.0
                     y = r.y + (if (roll & 32) == 0 { 0.0 } else { r.h }) + (roll >> 6 & 15).to_f32() * 0.25 - 2.0
                 }
-                assert hit(cs, x, y) == scanned(cs, x, y)
+                assert hit(cs, x, y) == hit_by_looking_at_all(cs, x, y)
                 points += 1
             }
         }
     }
-    assert points == 120_000 && thin > 0 && outside > 0
+    assert points == 120_000 && widened > 0 && outside_frame > 0
 }
 
 test "a saved tree comes back the same, for this user only" {
@@ -258,10 +253,13 @@ test "a damaged file is no tree" {
         let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let file = "${dir.path()}/tree"
-        let d = example()
-        // Loose files in the root, so that its children may grow without outgrowing it.
-        d.nodes[0].bytes += 500
-        (move d).settle(1_800_000_000).save(file)?
+        let old = example()
+        let loose_in_root = 500u64
+        old.nodes[0].bytes += loose_in_root
+        let d = (move old).settle(1_800_000_000)
+        assert [d.name(i) for i in 0..5u32] == ["", "Movies", "Code", "film.mov", "Target"]
+        assert [d.bytes(i) for i in 0..5u32] == [1500u64, 600, 400, 600, 100]
+        d.save(file)?
         let raw = std.sys.Fs.read(file)?
         std.sys.Fs.write(file, raw.slice(0, raw.len() - 1))?
         assert load(file, "/Users/me") is .None
@@ -274,36 +272,30 @@ test "a damaged file is no tree" {
         longer.push('x')
         assert decode(longer, "/Users/me") is .None
 
-        // The magic, its version, the time, and the three lengths.
-        for (at, value) in [(0u64, 0u32), (4, 0x0002_6B73), (24, 0), (28, 0x8000_0000), (8, 4), (8, 0), (12, 1), (16, 0xFFFF_FFFF), (20, 0xFFFF_FFFF), (56, 8), (60, 0xFFFF_FFFF)] { assert !reads(raw, at, value) }
-        // The nodes are the root with 1500, Movies with 600, Code with 400, the film and Target.
-        let nodes = HEAD + "/Users/me".len()
+        let (magic, version, count, text, time, root_len) = (0u64, 4u64, 8u64, 16u64, 24u64, 56u64)
+        for (at, value) in [(magic, 0u32), (version, 0x0002_6B73), (time, 0), (time + 4, 0x8000_0000), (count, 4), (count, 0), (count + 4, 1), (text, 0xFFFF_FFFF), (text + 4, 0xFFFF_FFFF), (root_len, 8), (root_len + 4, 0xFFFF_FFFF)] { assert !loads_with(raw, at, value) }
+        let nodes = HEAD + d.root.len()
+        let (bytes, parent, first, next, name_at, name_len_and_dir) = (0u64, 8u64, 12u64, 16u64, 20u64, 24u64)
         for (node, field, value) in [
-            // Its parent is itself, or not the folder that lists it.
-            (1u64, 8u64, 1u32), (3, 8, 3), (3, 8, 2), (2, 8, 1), (0, 8, 1)
-            // Its first child is itself, is out of range, belongs to another folder, or is lost.
-            (1, 12, 1), (1, 12, 5), (1, 12, 4), (3, 12, 4), (4, 12, 0), (1, 12, NONE)
-            // Its sibling is not the next node, is out of range, or is cut off.
-            (1, 16, 3), (4, 16, 5), (1, 16, NONE), (0, 16, 1)
-            // Its name starts elsewhere or has another length. A file holds something.
-            (2, 20, 0), (4, 24, 0x0101_0007), (0, 24, 0x0101_0001), (1, 24, 0x0100_0006)
-            // It is smaller than what it holds, or larger than the sibling before it.
-            (1, 0, 599), (0, 0, 999), (2, 0, 601)
-        ] { assert !reads(raw, nodes + node * NODE + field, value) }
-        // A zero byte and a slash in the name of Movies.
-        assert !reads(raw, nodes + 5 * NODE, 0x69_00_6F_4D) && !reads(raw, nodes + 5 * NODE, 0x69_2F_6F_4D)
+            (1u64, parent, 1u32), (3, parent, 3), (3, parent, 2), (2, parent, 1), (0, parent, 1)
+            (1, first, 1), (1, first, 5), (1, first, 4), (3, first, 4), (4, first, 0), (1, first, NONE)
+            (1, next, 3), (4, next, 5), (1, next, NONE), (0, next, 1)
+            (2, name_at, 0), (4, name_len_and_dir, 0x0101_0007), (0, name_len_and_dir, 0x0101_0001), (1, name_len_and_dir, 0x0100_0006)
+            (1, bytes, 599), (0, bytes, 999), (2, bytes, 601)
+        ] { assert !loads_with(raw, nodes + node * NODE + field, value) }
+        let names = nodes + 5 * NODE
+        let (movi, mo_zero_i, mo_slash_i) = (0x69_76_6F_4Du32, 0x69_00_6F_4Du32, 0x69_2F_6F_4Du32)
+        assert loads_with(raw, names, movi) && !loads_with(raw, names, mo_zero_i) && !loads_with(raw, names, mo_slash_i)
     }
 }
 
-/// Whether the file is still read with this word changed.
-priv fn reads(raw: Vec<u8>, at: u64, value: u32) -> bool {
+priv fn loads_with(raw: Vec<u8>, at: u64, value: u32) -> bool {
     let bad = raw.clone()
     bad.put_u32_le(at, value)
     decode(bad, "/Users/me") is .Some(_)
 }
 
-/// Asks everything the window can ask, about every node.
-priv fn walked(d: Tree) -> u64 {
+priv fn asked_about_every_node(d: Tree) -> u64 {
     let seen = cells(d, 0, 700.0, 500.0).len() + d.search("n", 40).len()
     for i in 0..d.nodes.len().to_u32() { seen += d.children(i, 0).len() + d.trail(i).len() + d.find(d.below(i)).to_u64() }
     seen
@@ -317,7 +309,7 @@ test "a file with any one byte changed is refused or harmless" {
         for flip in [1u8, 2, 0x10, 0x80, 0xFF] {
             let bad = raw.clone()
             bad.set(at, bad.byte(at) ^ flip)
-            if decode(bad, "/x") is .Some(d) { seen += walked(d) } else { refused += 1 }
+            if decode(bad, "/x") is .Some(d) { seen += asked_about_every_node(d) } else { refused += 1 }
         }
     }
     assert seen > 0 && refused > raw.len()

@@ -20,9 +20,7 @@ priv const MAX_DEPTH: u8 = 6
     /// A folder drawn as a frame around its own cells, and whether the frame has room for a title.
     pub group: bool = false
     pub head: bool = false
-    /// Where the cells after this one and all cells in it start.
     end: u32 = 0
-    /// The far corner of the cell and all cells in it. Rounding can push a thin cell out of a huge frame.
     right: f32
     bottom: f32
 }
@@ -147,8 +145,8 @@ pub fn hit(cs: Vec<Cell>, x: f32, y: f32) -> Option<u64> {
         if !(x >= r.x && x < c.right && y >= r.y && y < c.bottom) { i = c.end.to_u64(); continue }
         if x < r.x + r.w && y < r.y + r.h {
             found = .Some(i)
-            // Nothing after a cell covers it, except where it was widened to a whole point.
-            if r.w > 1.0 && r.h > 1.0 { end = c.end.to_u64() }
+            let widened = r.w <= 1.0 || r.h <= 1.0
+            if !widened { end = c.end.to_u64() }
         }
         i += 1
     }
