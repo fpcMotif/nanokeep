@@ -13,8 +13,6 @@ This tests and builds everything, compares the scans and takes pictures. `./meas
 - `../blood/`: the scanner. `feed.blood` reads all categories at the same time and sends each one to the window when it is done. `kept.blood` remembers the last result.
 - `app/`: the window.
 - `disk/`: the folder reader and size map behind the Disk page. It never follows links, never downloads files that are only in iCloud, and counts files with several names or clones once.
-- `cleanup-clots/`: a trial of the Cleanup list in clots, in its own window. `cleanup.rx` is the source, `generate.sh` makes `generated.blood`, and `screen.blood` adds side-by-side rows, scrolling and resizing.
-- `clots/`: clots 1901e64 by devagrawal09, MIT, see `clots/LICENSE`. Only `package.blood` and one line of `window_units.blood` differ: Blood 0.0.24 renamed `ui.engine.I64_MAX` to `std.i64.MAX`.
 
 `THIRD_PARTY.md` names the work that the window contains, and `check.sh` copies the licences into the app.
 

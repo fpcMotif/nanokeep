@@ -15,7 +15,7 @@ pub struct Top {
     pub whole: bool,
 }
 
-/// One cleanup category as both screens show it.
+/// One cleanup category as the window shows it.
 @derive(Eq, Show, std.Json)
 pub struct Line {
     pub name: str,
@@ -104,7 +104,7 @@ pub fn total_text(lines: [Line]) -> str {
     "Selected: ${human(bytes)} in ${counted(files, "file", "files")}"
 }
 
-/// The lines as text, one per row, so the two screens can be compared.
+/// The lines as text, one per row, so `check.sh` can compare them with `nanokeep scan`.
 pub fn lines_text(lines: [Line]) -> str {
     let out = ""
     for l in lines { out.push("${l.name}\t${l.title}\t${l.size_text()}\t${l.files_text()}\t${if l.picked { "Selected" } else { "Select" }}\n") }
