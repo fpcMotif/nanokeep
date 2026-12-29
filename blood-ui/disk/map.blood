@@ -20,6 +20,11 @@ priv const MAX_DEPTH: u8 = 6
     /// A folder drawn as a frame around its own cells, and whether the frame has room for a title.
     pub group: bool = false
     pub head: bool = false
+    /// Where the cells after this one and all cells in it start.
+    end: u32 = 0
+    /// The far corner of the cell and all cells in it. Rounding can push a thin cell out of a huge frame.
+    right: f32
+    bottom: f32
 }
 
 @derive(Copy) pub struct Part { pub node: u32, pub bytes: u64 }
@@ -101,39 +106,51 @@ priv fn crisp(v: f32) -> f32 { std.f32.floor(v * 2.0 + 0.5) * 0.5 }
 /// The cells for `node` on a map of `w` by `h` points. A frame comes before the cells in it.
 pub fn cells(d: Tree, node: u32, w: f32, h: f32) -> Vec<Cell> {
     let out: Vec<Cell> = []
-    if w > 0.0 && h > 0.0 { fill(d, node, ui.Rect.new(0.0, 0.0, w, h), 0, 0, mut out) }
+    if w > 0.0 && h > 0.0 { fill(d, parts(d, node, w * h), ui.Rect.new(0.0, 0.0, w, h), 0, 0, mut out) }
     out
 }
 
-priv fn fill(d: Tree, node: u32, area: ui.Rect, depth: u8, top: u32, mut out: Vec<Cell>) {
-    let ps = parts(d, node, area.w * area.h)
-    let sizes: Vec<f64> = []
-    for p in ps { sizes.push(p.bytes.to_f64()) }
+priv fn fill(d: Tree, ps: Vec<Part>, area: ui.Rect, depth: u8, top: u32, mut out: Vec<Cell>) {
+    let sizes = [p.bytes.to_f64() for p in ps]
     let gap: f32 = if depth == 0 { 4.0 } else { 2.0 }
     let rects = squarify(sizes.view_of(), area)
     for i in 0..rects.len() {
         let x = crisp(rects[i].x + gap * 0.5)
         let y = crisp(rects[i].y + gap * 0.5)
         let r = ui.Rect.new(x, y, std.num.max(crisp(rects[i].x + rects[i].w - gap * 0.5) - x, 1.0), std.num.max(crisp(rects[i].y + rects[i].h - gap * 0.5) - y, 1.0))
-        let at = out.len().to_u32()
-        let c = Cell { node: ps[i].node, bytes: ps[i].bytes, rect: r, depth, top: if depth == 0 { at } else { top } }
+        let at = out.len()
+        let c = Cell { node: ps[i].node, bytes: ps[i].bytes, rect: r, depth, top: if depth == 0 { at.to_u32() } else { top }, end: at.to_u32() + 1, right: r.x + r.w, bottom: r.y + r.h }
         if c.node == REST || !d.is_dir(c.node) || depth >= MAX_DEPTH || r.w <= 26.0 || r.h <= 26.0 { out.push(c); continue }
         c.head = r.w > 66.0 && r.h > 48.0
         let head: f32 = if c.head { 20.0 } else { 3.0 }
         let room = ui.Rect.new(r.x + 2.0, r.y + head, r.w - 4.0, r.h - head - 2.0)
+        let inner = parts(d, c.node, room.w * room.h)
         // One part would only repeat the frame.
-        c.group = parts(d, c.node, room.w * room.h).len() > 1
+        c.group = inner.len() > 1
         out.push(c)
-        if c.group { fill(d, c.node, room, depth + 1, c.top, mut out) }
+        if !c.group { continue }
+        fill(d, inner, room, depth + 1, c.top, mut out)
+        for k in at + 1..out.len() { c.right = std.num.max(c.right, out[k].right); c.bottom = std.num.max(c.bottom, out[k].bottom) }
+        c.end = out.len().to_u32()
+        out[at] = c
     }
 }
 
 /// The front cell under a point.
 pub fn hit(cs: Vec<Cell>, x: f32, y: f32) -> Option<u64> {
     let found: Option<u64> = .None
-    for i in 0..cs.len() {
-        let r = cs[i].rect
-        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { found = .Some(i) }
+    let i: u64 = 0
+    let end = cs.len()
+    while i < end {
+        let c = cs[i]
+        let r = c.rect
+        if !(x >= r.x && x < c.right && y >= r.y && y < c.bottom) { i = c.end.to_u64(); continue }
+        if x < r.x + r.w && y < r.y + r.h {
+            found = .Some(i)
+            // Nothing after a cell covers it, except where it was widened to a whole point.
+            if r.w > 1.0 && r.h > 1.0 { end = c.end.to_u64() }
+        }
+        i += 1
     }
     found
 }
