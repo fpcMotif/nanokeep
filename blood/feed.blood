@@ -71,12 +71,6 @@ pub fn accept(mut lines: Vec<Line>, at: u64, move line: Line) {
     lines[at].picked = picked
 }
 
-/// Marks every line as unread for the next scan and keeps what the user picked.
-pub fn restart(mut lines: Vec<Line>) {
-    let fresh = waiting_lines()
-    for i in 0..fresh.len() { accept(mut lines, i, fresh[i].clone()) }
-}
-
 pub fn Line.size_text(l: Line) -> str {
     match l.state {
         .Waiting => "Scanning…"

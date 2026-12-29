@@ -35,7 +35,8 @@ test "the first picks come from the catalog and survive results and a new scan" 
     accept(mut lines, 0, line_of(section(0, [1000], false), ""))
     accept(mut lines, 1, line_of(section(1, [2000], false), ""))
     assert !lines[0].picked && lines[1].picked
-    restart(mut lines)
+    let fresh = waiting_lines()
+    for i in 0..fresh.len() { accept(mut lines, i, fresh[i].clone()) }
     assert lines[1].picked && lines[1].state == .Waiting && lines[1].bytes == 0
 }
 
