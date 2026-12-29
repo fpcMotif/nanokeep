@@ -3,6 +3,8 @@ namespace nanokeep.app
 const SAMPLE_NS: u64 = 2_000_000_000
 /// How often "read 5 minutes ago" is written again.
 const AGE_NS: u64 = 60_000_000_000
+/// How long everything stays ready for a click after the pointer or a key was last used in the window.
+const READY_NS: u64 = 10_000_000_000
 
 pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "nanokeep", ui.app.WindowSpec {
@@ -35,10 +37,14 @@ priv fn window(mut s: State, posed: bool, theme_file: str,
     let page = s.page
     let kept = s.coat
     let dressed = false
-    let next = std.sys.Clock.now() + SAMPLE_NS
+    let used = std.sys.Clock.now()
+    let next = used + SAMPLE_NS
+    let busy = true
     while r.next(mut s, shell, draw_main, update) {
         if r.has_open_error(ui.app.MAIN) { return 2 }
         let now = std.sys.Clock.now()
+        // Awake before the time that was set, and not because of a worker or of more to prepare.
+        if !busy && !s.rang && now + 2_000_000 < next { used = now }
         s.now = std.time.wall_ns() / 1_000_000_000
         if s.rang {
             s.rang = false
@@ -84,7 +90,8 @@ priv fn window(mut s: State, posed: bool, theme_file: str,
             s.skin = dress(r.window_handle(ui.app.MAIN))
             r.invalidate(ui.app.MAIN)
         }
-        if s.ahead() { r.wake_now() }
+        busy = now - used < READY_NS && s.ahead()
+        if busy { r.wake_now() }
         r.set_idle_wait_ms(std.num.max(next, now + 1_000_000) / 1_000_000 - now / 1_000_000)
     }
     0

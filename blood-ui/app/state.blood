@@ -48,7 +48,7 @@ pub struct State {
     pub ear: i32 = -1
     /// The time in seconds.
     pub now: i64 = 0
-    /// The window takes the keyboard, so clicks are likely.
+    /// The window takes the keyboard.
     pub focused: bool = true
     pub lines: Vec<nanokeep.Line> = nanokeep.waiting_lines()
     /// When the lines were read, or 0.
@@ -137,7 +137,7 @@ pub fn State.take(mut s: State, move found: nanokeep.Found) -> bool {
 /// Makes one more thing ready that a click may ask for. False when there is nothing left to do.
 pub fn State.ahead(mut s: State) -> bool {
     match s.page {
-        .Processes => s.focused && s.tables.ahead(s.rows, s.look, s.query, s.me)
+        .Processes => s.tables.ahead(s.rows, s.look, s.query, s.me)
         .Cleanup => false
         .Disk => s.next_place()
     }
