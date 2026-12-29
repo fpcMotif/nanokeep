@@ -5,6 +5,8 @@ const SAMPLE_NS: u64 = 2_000_000_000
 const AGE_NS: u64 = 60_000_000_000
 /// How long everything stays ready for a click after the pointer or a key was last used in the window.
 const READY_NS: u64 = 10_000_000_000
+/// How long a closed window waits for its workers. macOS can hold one of them for seconds while it opens a folder.
+const LEAVE_NS: u64 = 1_000_000_000
 
 pub fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "nanokeep", ui.app.WindowSpec {
@@ -146,6 +148,8 @@ pub fn main() -> u8 {
         defer (move disk_asks).release()
         let news: std.sync.Channel<nanokeep.disk.News> = std.sync.Channel.unbounded()
         defer (move news).release()
+        let gone: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+        defer (move gone).release()
         let stop = std.sync.Atomic.new(false)
         if posed {
             let sampler = Sampler.new()
@@ -160,6 +164,7 @@ pub fn main() -> u8 {
             let reader = fork { nanokeep.disk.serve(home, "$last_results/disk", disk_asks, stop, news, bell) }
             if !posed && page == .Processes { let _ = row_asks.try_send(true) }
             code = window(mut s, posed, theme_file, row_asks, rows, asks, found, disk_asks, news)
+            let late = fork { leave_without_them(gone, code) }
             stop.store(true, .Release)
             row_asks.close()
             asks.close()
@@ -168,9 +173,16 @@ pub fn main() -> u8 {
             sampler.join_ok()
             scanner.join_ok()
             reader.join_ok()
+            gone.close()
+            late.join_ok()
         }
         code
     }
+}
+
+/// Ends the program unless `gone` closes in time. Saving a result takes far less, so only a reader can be late.
+priv fn leave_without_them(gone: std.sync.Channel<bool>, code: u8) needs { std.os.Libc } {
+    if gone.recv_timeout(LEAVE_NS) is .Err(.Timeout) { std.os.exit(code) }
 }
 
 /// Remembers one word for the next start. The window works without it, so a disk that says no is no error.
