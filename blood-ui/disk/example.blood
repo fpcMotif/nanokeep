@@ -1,0 +1,27 @@
+namespace nanokeep.disk
+
+priv fn kid(mut b: Batch, id: u32, name: str, dir: bool, bytes: u64) { b.add_kid(id, std.bytes.of_str(name), dir, bytes) }
+
+priv fn listed(b: Batch, id: u32, from: u64, loose: u64) -> Listed {
+    Listed { id, loose, files: 1, kids_at: from.to_u32(), kids_end: b.kids.len().to_u32(), links_at: 0, links_end: 0 }
+}
+
+/// A made-up tree for tests, here and in the window: Movies holds a film of 600, Code holds 300 loose and Target 100.
+pub fn example() -> Tree {
+    let d = Tree.new("/Users/me")
+    let deep = Batch.new()
+    kid(mut deep, 3, "film.mov", false, 600)
+    deep.listed.push(listed(deep, 1, 0, 0))
+    let from = deep.kids.len()
+    kid(mut deep, 4, "Target", true, 0)
+    deep.listed.push(listed(deep, 2, from, 300))
+    deep.listed.push(listed(deep, 4, deep.kids.len(), 100))
+    // The children arrive before their parent and have to wait.
+    d.merge(move deep)
+    let top = Batch.new()
+    kid(mut top, 1, "Movies", true, 0)
+    kid(mut top, 2, "Code", true, 0)
+    top.listed.push(listed(top, 0, 0, 0))
+    d.merge(move top)
+    d
+}

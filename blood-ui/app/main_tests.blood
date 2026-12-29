@@ -1,0 +1,107 @@
+namespace nanokeep.app
+
+test "the theme is remembered for the next start" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        let file = dir.join("own/theme")?
+        for p in [Palette.Paper, Palette.Blood] {
+            keep(file, p.title())
+            assert Palette.parse(std.sys.Fs.read_text(file)?) == .Some(p)
+        }
+        keep("/dev/null/theme", "Paper")
+    }
+}
+
+priv fn heard(ear: i32) -> u64 needs { std.os.Libc } {
+    let rings: [u8; 8] = [0; 8]
+    let pipe = std.os.from_raw(ear)
+    let n = std.os.read(pipe, mut rings) catch { std.os.Errno { .. } => 0 }
+    let _ = std.os.into_raw(move pipe)
+    n
+}
+
+test "a ring is heard once, and a worker does not wait for a window that never listens" {
+    provide { std.os.Libc, Mac } {
+        let (ear, end) = bell()
+        assert ear >= 0 && end >= 0
+        std.os.write_raw_all(end, [1])?
+        assert heard(ear) == 1
+        for _ in 0..3 { std.os.write_raw_all(end, [1])? }
+        hush(ear)
+        assert heard(ear) == 0
+        let many: Vec<u8> = Vec.filled(4096, 1)
+        let full = false
+        for _ in 0..100 { full = full || (try std.os.write_raw_all(end, many)) is .Err(_) }
+        assert full
+        std.os.close_quiet(std.os.from_raw(ear))
+        std.os.close_quiet(std.os.from_raw(end))
+    }
+}
+
+test "reading the disk again keeps the open folder and the marked file" {
+    provide { std.sys.Host, std.os.Libc, nanokeep.disk.Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        std.sys.Fs.make_dir_all(dir.join("films")?)?
+        std.sys.Fs.make_dir_all(dir.join("music")?)?
+        std.sys.Fs.write(dir.join("films/one.mov")?, Vec.filled(2_000_000, 1))?
+        let stop = std.sync.Atomic.new(false)
+        let s = State { page: .Disk, home: dir.path().clone() }
+        s.start_disk()
+        s.hear(.Count { files: 1 })
+        assert s.reading && s.count == 1
+        s.hear(.Done(nanokeep.disk.read_now(s.home, stop)))
+        assert !s.reading
+        let before = s.tree.find("films/one.mov")
+        s.look(before)
+        std.sys.Fs.write(dir.join("music/two.wav")?, Vec.filled(3_000_000, 1))?
+        s.hear(.Done(nanokeep.disk.read_now(s.home, stop)))
+        assert s.tree.below(s.focus) == "films" && s.here().trail == [0u32, s.focus]
+        assert s.marked is .Some(file) && file != before && s.tree.below(file) == "films/one.mov"
+        std.sys.Fs.remove(dir.join("films/one.mov")?)?
+        s.hear(.Done(nanokeep.disk.read_now(s.home, stop)))
+        assert s.marked is .None && s.tree.below(s.focus) == "films"
+    }
+}
+
+priv fn read_line(s: State, at: u64, bytes: u64) -> nanokeep.Found {
+    let line = s.lines[at].clone()
+    line.state = .Ready
+    line.bytes = bytes
+    .Line { at, line: move line }
+}
+
+test "a new scan keeps each line on the screen until it is read again" {
+    let s = State { page: .Cleanup, now: 500 }
+    s.start_scan()
+    for i in 0..s.lines.len() { let _ = s.take(read_line(s, i, 1000)) }
+    let _ = s.take(.Done)
+    assert !s.scanning && s.lines_at == 500
+    s.start_scan()
+    assert s.scanning && s.is_old(0) && s.is_old(7) && s.lines[0].bytes == 1000
+    let _ = s.take(read_line(s, 0, 2000))
+    assert !s.is_old(0) && s.is_old(1) && s.lines[0].bytes == 2000 && s.lines[1].bytes == 1000
+    let _ = s.take(.Failed { why: "no" })
+    assert !s.scanning && !s.is_old(1) && s.problem == "no" && s.lines_at == 500
+}
+
+test "the map follows the window, and a window that comes to the front wants fresh rows" {
+    let s = with_disk()
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    s.due = false
+    update(mut s, .Window { info: ui.WindowInfo { w: 1400.0, h: 900.0, focused: true } }, mut cmds)
+    assert s.room == map_size(1400.0, 900.0) && s.here().w == s.room.0 && s.here().h == s.room.1
+    assert !s.due
+    while s.ahead() {}
+    let made = s.places.all.len()
+    update(mut s, .Window { info: ui.WindowInfo { w: 1400.0, h: 900.0, focused: false } }, mut cmds)
+    assert made > 1 && s.places.all.len() == made && !s.due
+    update(mut s, .Window { info: ui.WindowInfo { w: 1400.0, h: 900.0, focused: true } }, mut cmds)
+    assert s.due
+}
+
+test "an age is told in words" {
+    let words = [ago(seconds) for seconds in [-5i64, 59, 60, 3599, 3600, 172_799, 172_800]]
+    assert words == ["just now", "just now", "1 minute ago", "59 minutes ago", "1 hour ago", "47 hours ago", "2 days ago"]
+}

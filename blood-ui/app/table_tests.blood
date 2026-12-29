@@ -1,0 +1,56 @@
+namespace nanokeep.app
+
+priv fn proc(pid: i32, uid: u32, name: str, memory: u64, cpu: f64, bundled: bool) -> Proc {
+    Proc {
+        pid, uid, name: name.clone(), user: "u", bundled, known: true, cpu, memory,
+        threads: 1, disk_rate: 0.0, cpu_ns: 0,
+    }
+}
+
+priv fn sample_rows() -> Vec<Proc> {
+    [
+        proc(10, 501, "Zed", 300, 1.0, true),
+        proc(11, 0, "launchd", 100, 9.0, false),
+        proc(12, 501, "bash", 200, 0.0, false),
+    ]
+}
+
+priv fn pids(rows: [Proc], shown: [u64]) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for i in shown { out.push(rows[i].pid) }
+    out
+}
+
+test "the filters keep the right processes" {
+    let rows = sample_rows()
+    assert pids(rows, visible(rows, .All, "", .Pid, false, 501)) == [10, 11, 12]
+    assert pids(rows, visible(rows, .Mine, "", .Pid, false, 501)) == [10, 12]
+    assert pids(rows, visible(rows, .System, "", .Pid, false, 501)) == [11]
+    assert pids(rows, visible(rows, .Apps, "", .Pid, false, 501)) == [10]
+}
+
+test "sorting works both ways and ignores letter case in names" {
+    let rows = sample_rows()
+    assert pids(rows, visible(rows, .All, "", .Memory, true, 501)) == [10, 12, 11]
+    assert pids(rows, visible(rows, .All, "", .Memory, false, 501)) == [11, 12, 10]
+    assert pids(rows, visible(rows, .All, "", .Cpu, true, 501)) == [11, 10, 12]
+    assert pids(rows, visible(rows, .All, "", .Name, false, 501)) == [12, 11, 10]
+}
+
+test "search matches part of a name or a whole process id" {
+    let rows = sample_rows()
+    assert pids(rows, visible(rows, .All, " ED ", .Pid, false, 501)) == [10]
+    assert pids(rows, visible(rows, .All, "12", .Pid, false, 501)) == [12]
+    assert visible(rows, .All, "nothing", .Pid, false, 501).is_empty()
+}
+
+test "sizes, times and names read as they do in nanokeep" {
+    assert bytes_text(999) == "999 B"
+    assert bytes_text(1500) == "1.5 KB"
+    assert bytes_text(123_400_000) == "123 MB"
+    assert duration_text(61_230_000_000) == "1:01.23"
+    assert duration_text(3_661_000_000_000) == "1:01:01"
+    assert display_name("/Applications/Zed.app/Contents/MacOS/zed", "zed") == "Zed"
+    assert display_name("/usr/bin/bash", "bash") == "bash"
+    assert display_name("", "kernel_task") == "kernel_task"
+}

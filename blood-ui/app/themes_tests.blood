@@ -1,0 +1,35 @@
+namespace nanokeep.app
+
+test "text is readable in every theme" {
+    for p in palettes() {
+        let c = p.coat()
+        let t = c.theme
+        for ground in [t.background, t.surface, t.surface_secondary, t.default, t.segment] {
+            assert hero.core.contrast(t.foreground, ground) >= 7.0
+        }
+        for ground in [t.background, t.surface, t.surface_secondary] {
+            assert hero.core.contrast(t.muted, ground) >= 4.5
+        }
+        assert hero.core.contrast(t.accent_foreground, t.accent) >= 4.5
+        for d in 0..LEVELS {
+            for ground in [c.open[d], c.folder[d], c.file[d]] {
+                assert hero.core.contrast(t.foreground, ground) >= 4.4
+            }
+        }
+    }
+}
+
+test "a theme is found by the word that names it" {
+    for p in palettes() { assert Palette.parse("${p.title()}\n") == .Some(p) }
+    assert Palette.parse("blood red") is .None && Palette.parse("") is .None
+}
+
+test "folders, files and nesting look different on the map" {
+    for p in palettes() {
+        let c = p.coat()
+        for d in 0..LEVELS {
+            assert c.folder[d] != c.file[d] && c.open[d] != c.folder[d] && c.file[d] != c.rest
+            if d > 0 { assert c.open[d] != c.open[d - 1] }
+        }
+    }
+}

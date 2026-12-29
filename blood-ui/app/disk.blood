@@ -1,0 +1,148 @@
+/// The Disk page: a map of what fills a folder, and a list of the largest things in it.
+namespace nanokeep.app
+
+const LIST_W: f32 = 268.0
+const LIST_ROW: f32 = 28.0
+/// A search result also says where it is.
+const FOUND_ROW: f32 = 44.0
+const LIST_TITLE: f32 = 24.0
+const CRUMBS: f32 = 24.0
+
+/// The size of the map in a window this large.
+pub fn map_size(w: f32, h: f32) -> (f32, f32) {
+    (std.num.max(w - SIDEBAR - 2.0 * EDGE - LIST_W - 12.0, 0.0), std.num.max(h - TITLE_BAR - FOOT - HEAD - CRUMBS - 2.0 * GAP, 0.0))
+}
+
+priv fn note(s: State) -> str {
+    let read = if s.tree.at > 0 { "read ${ago(s.now - s.tree.at)}" } else { "" }
+    if s.reading {
+        let what = if read.is_empty() { "This only looks, nothing is changed." } else { "The map below was $read." }
+        return "Reading, ${nanokeep.counted(s.count, "file", "files")} so far. $what"
+    }
+    if read.is_empty() { return "" }
+    let out = "${nanokeep.human(s.tree.bytes(0))} in ${nanokeep.counted(s.tree.files, "file", "files")}, $read"
+    if s.tree.denied > 0 { out.push(" · no access to ${nanokeep.counted(s.tree.denied, "folder", "folders")}") }
+    if s.tree.skipped > 0 { out.push(" · other disks and cloud-only files left out") }
+    out
+}
+
+priv fn disk(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme()
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Up)
+    bar(mut v, t, "Disk", note(s)) { mut v =>
+        hero.input(mut v, "search", "Search files and folders", s.find, t, hero.Input { width: .Fixed { pt: 220.0 }, size: .Sm, icon: .Some(.Search) }) { move text => Msg.Find { text: move text } }
+        hero.button(mut v, "read", if s.reading { "Reading" } else { "Read again" }, t, hero.Button { variant: .Tertiary, size: .Sm, pending: s.reading }, Msg.ReadDisk)
+    }
+    let p = s.here()
+    v.row("path", ui.Box { w: .Fill, h: .Fixed { pt: CRUMBS }, align: .Center, gap: 12.0 }) { mut v =>
+        hero.breadcrumbs(mut v, "crumbs", p.crumbs, t) { i => Msg.Look { node: p.trail[i] } }
+        v.space()
+        let shown = s.over ?? s.marked ?? s.focus
+        let what = if shown == nanokeep.disk.REST { "Everything too small to draw" } else { "${ui.tokens.fit(if shown == 0 { "Home" } else { nanokeep.printable(s.tree.below(shown)) }, 60, .Middle)}  ${nanokeep.human(s.tree.bytes(shown))}" }
+        quiet(mut v, "what", what, t, .Hug)
+    }
+    let room = map_size(v.width(), v.height())
+    v.row("body", ui.Box { w: .Fill, h: .Fixed { pt: room.1 }, gap: 12.0 }) { mut v =>
+        if (p.w, p.h) == room { map(s, mut v, p) } else {
+            // The window is being resized: what is ready fits another size.
+            let now = place(s.tree, s.focus, room, Liquid {}, true)
+            now.liquid.rest()
+            map(s, mut v, now)
+        }
+        list(s, mut v, p, room.1)
+    }
+}
+
+priv fn shorten(mut v: ui.View<Msg>, text: str, w: f32, font: ui.Font) -> str {
+    let full = v.measure_text(text, font)
+    if full <= w { return text.clone() }
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    let room = (count.to_f32() * w / full).to_u64()
+    while room >= 4 {
+        let short = ui.tokens.fit(text, room, .Middle)
+        if v.measure_text(short, font) <= w { return short }
+        room -= 1
+    }
+    ""
+}
+
+/// How the edge of a cell is drawn: as usual, under the pointer, or as the file that was chosen.
+@derive(Copy, Eq) pub enum Rim { Plain, Lit, Marked }
+
+priv fn flat(s: State, c: nanokeep.disk.Cell, rim: Rim) -> ui.PaintRect {
+    let coat = s.coats[s.coat]
+    let d = std.num.min(c.depth.to_u64(), LEVELS - 1)
+    let fill = if c.node == nanokeep.disk.REST { coat.rest } else if c.group { coat.open[d] } else if s.tree.is_dir(c.node) { coat.folder[d] } else { coat.file[d] }
+    ui.PaintRect {
+        at: c.rect, fill: hero.ink(fill), radius: if c.depth == 0 { 6.0 } else { 4.0 }
+        border_w: if rim == .Plain { 0.0 } else { 1.5 }, border_color: hero.ink(if rim == .Marked { coat.theme.foreground } else { coat.theme.accent })
+    }
+}
+
+priv fn map(s: State, mut v: ui.View<Msg>, p: Place) {
+    let t = s.theme()
+    let wet = s.wet()
+    let name = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    let meta = ui.Font.sized(10.5, ui.FACE_REGULAR)
+    v.stack("map", ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h } }) { mut v =>
+        if p.cells.is_empty() {
+            let title = if s.reading { "Reading…" } else { "Nothing to show here." }
+            hero.empty_state(mut v, "none", t, hero.EmptyState { title: title.clone(), icon: .Some(.HardDrive) }) { mut _v => () }
+        }
+        for i in 0..p.cells.len() {
+            let c = p.cells[i]
+            let rim: Rim = if s.marked == Option.Some(c.node) { .Marked } else if c.depth == 0 && s.over == Option.Some(c.node) { .Lit } else { .Plain }
+            let _ = v.paint_rect(if wet { p.liquid.vessel(i, c, rim) } else { flat(s, c, rim) })
+        }
+        for i in 0..p.cells.len() {
+            if wet && p.liquid.halo(i, p.cells[i]) is .Some(light) { let _ = v.paint_rect(light) }
+        }
+        for c in p.cells {
+            let room = c.rect.w - 12.0
+            if c.group && !c.head || room < 34.0 || c.rect.h < 20.0 { continue }
+            let label = shorten(mut v, disk_name(s.tree, c.node), room, name)
+            let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(c.rect.x + 6.0, c.rect.y + 3.0, room, 15.0), color: hero.ink(t.foreground), font: name })
+            let size = nanokeep.human(c.bytes)
+            if !c.group && c.rect.h >= 38.0 && v.measure_text(size, meta) <= room {
+                let _ = v.paint_text(size, ui.PaintText { at: ui.Rect.new(c.rect.x + 6.0, c.rect.y + 19.0, room, 14.0), color: hero.ink(t.foreground).with_alpha(0.72), font: meta })
+            }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => match nanokeep.disk.hit(p.cells, e.x, e.y) {
+                .Some(i) => {
+                    let node = p.cells[p.cells[i].top.to_u64()].node
+                    if node == nanokeep.disk.REST { .Take } else { .Send(Msg.Look { node }) }
+                }
+                .None => .Take
+            }
+            .Move => {
+                let at = nanokeep.disk.hit(p.cells, e.x, e.y)
+                let over: Option<u32> = if at is .Some(i) { .Some(p.cells[p.cells[i].top.to_u64()].node) } else { .None }
+                let pushes = wet && at is .Some(i) && p.liquid.holds(i)
+                if over == s.over && !pushes { .Take } else { .Send(Msg.Point { cell: at, x: e.x, y: e.y }) }
+            }
+            .Leave => if s.over.is_some() { .Send(Msg.Point { cell: .None, x: 0.0, y: 0.0 }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn list(s: State, mut v: ui.View<Msg>, p: Place, h: f32) {
+    let t = s.theme()
+    let found = !s.find.is_empty()
+    v.col("largest", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fill }) { mut v =>
+        v.row("title", ui.Box { h: .Fixed { pt: LIST_TITLE }, pad: ui.Insets { left: 10.0 } }) { mut v => quiet(mut v, "text", if found { "Largest matches" } else { "Largest here" }, t, .Hug) }
+        let items = if found { s.hits.items } else { p.list.items }
+        if items.len() == 0 {
+            let title = if s.reading { "Reading…" } else { "Nothing found." }
+            hero.empty_state(mut v, "none", t, hero.EmptyState { title: title.clone() }) { mut _v => () }
+            return
+        }
+        let row = if found { FOUND_ROW } else { LIST_ROW }
+        let rows = ((h - LIST_TITLE) / row).to_u64()
+        hero.list_box(mut v, "rows", items, t, hero.ListBox { rows, row_height: row, surface: false, checkmarks: false }) { event => Msg.Largest { event } }
+    }
+}

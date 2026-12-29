@@ -1,0 +1,209 @@
+/// The tree of a folder with its sizes, complete or still growing. Adapted from leech.
+namespace nanokeep.disk
+
+@repr(C) @derive(Copy, Eq) struct Node {
+    /// Bytes in and below the node.
+    bytes: u64 = 0
+    parent: u32 = 0
+    first: u32 = NONE
+    next: u32 = NONE
+    name_at: u32 = 0
+    name_len: u16 = 0
+    dir: bool = false
+    /// False until the folder that holds it has arrived.
+    known: bool = false
+}
+
+pub struct Tree {
+    pub root: str
+    nodes: Vec<Node>
+    names: std.bytes.Bytes
+    /// Folders that arrived before their parent.
+    late: Vec<Batch> = []
+    /// Files with several names or clones that already count.
+    counted: Set<u64> = Set.new()
+    pub files: u64 = 0
+    /// Folders macOS did not let us read.
+    pub denied: u64 = 0
+    /// Folders left out: other disks, and contents that are only in the cloud.
+    pub skipped: u64 = 0
+    pub at: i64 = 0
+}
+
+pub fn Tree.new(root: str) -> Tree {
+    Tree { root: root.clone(), nodes: [Node { dir: true, known: true }], names: std.bytes.Bytes.new() }
+}
+
+/// Adds one batch to the tree and to every total above it.
+fn Tree.merge(mut d: Tree, move b: Batch) {
+    d.late.push(move b)
+    // A folder can arrive before its parent. It then waits for a later batch.
+    let left = d.late.len()
+    loop {
+        let again = std.mem.replace(mut d.late, [])
+        for o in move again {
+            let rest: Vec<Listed> = []
+            for l in o.listed { if !d.add_folder(o, l) { rest.push(l) } }
+            if !rest.is_empty() { d.late.push(Batch { listed: move rest, ..move o }) }
+        }
+        if d.late.is_empty() || d.late.len() == left { return }
+        left = d.late.len()
+        continue()
+    }
+}
+
+/// False when the folder's parent has not arrived yet.
+priv fn Tree.add_folder(mut d: Tree, b: Batch, l: Listed) -> bool {
+    let i = l.id.to_u64()
+    if i >= d.nodes.len() || !d.nodes[i].known { return false }
+    d.files += l.files.to_u64()
+    if l.denied { d.denied += 1 }
+    if l.skipped { d.skipped += 1 }
+    let sum = l.loose
+    for k in l.kids_at.to_u64()..l.kids_end.to_u64() {
+        let kid = b.kids[k]
+        let at = d.names.len().to_u32()
+        d.names.push_bytes(b.names.view_range(kid.name_at.to_u64(), kid.name_at.to_u64() + kid.name_len.to_u64()))
+        let c = kid.id.to_u64()
+        for _ in d.nodes.len()..c + 1 { d.nodes.push(Node {}) }
+        d.nodes[c] = Node { bytes: kid.bytes, parent: l.id, next: d.nodes[i].first, name_at: at, name_len: kid.name_len, dir: kid.dir, known: true }
+        d.nodes[i].first = kid.id
+        sum += kid.bytes
+    }
+    d.add_bytes(l.id, sum)
+    for k in l.links_at.to_u64()..l.links_end.to_u64() {
+        let one = b.links[k]
+        if d.counted.insert(one.shared) { d.add_bytes(one.id, one.bytes) }
+    }
+    true
+}
+
+/// Counts bytes for a node and everything around it.
+priv fn Tree.add_bytes(mut d: Tree, node: u32, bytes: u64) {
+    if bytes == 0 { return }
+    let i = node.to_u64()
+    loop {
+        d.nodes[i].bytes += bytes
+        if i == 0 { break }
+        i = d.nodes[i].parent.to_u64()
+        continue()
+    }
+}
+
+pub fn Tree.settle(move d: Tree, at: i64) -> Tree {
+    let nodes: Vec<Node> = Vec.with_capacity(d.nodes.len())
+    let names = std.bytes.Bytes.with_capacity(d.names.len())
+    nodes.push(d.nodes[0])
+    let kids: Vec<u32> = []
+    let i: u64 = 0
+    while i < nodes.len() {
+        let c = nodes[i].first
+        while c != NONE { kids.push(c); c = d.nodes[c.to_u64()].next }
+        kids.sort_unstable_by() { a, b => d.nodes[b.to_u64()].bytes.cmp(d.nodes[a.to_u64()].bytes).then(std.bytes.cmp(d.raw_name(a), d.raw_name(b))) }
+        if !kids.is_empty() { nodes[i].first = nodes.len().to_u32() }
+        for k in 0..kids.len() {
+            let next = if k + 1 < kids.len() { nodes.len().to_u32() + 1 } else { NONE }
+            nodes.push(Node { parent: i.to_u32(), next, name_at: names.len().to_u32(), ..d.nodes[kids[k].to_u64()] })
+            names.push_bytes(d.raw_name(kids[k]))
+        }
+        kids.clear()
+        i += 1
+    }
+    Tree { root: d.root.clone(), nodes: move nodes, names: move names, files: d.files, denied: d.denied, skipped: d.skipped, at }
+}
+
+pub fn Tree.bytes(d: Tree, node: u32) -> u64 { d.nodes[node.to_u64()].bytes }
+pub fn Tree.parent(d: Tree, node: u32) -> u32 { d.nodes[node.to_u64()].parent }
+pub fn Tree.is_dir(d: Tree, node: u32) -> bool { d.nodes[node.to_u64()].dir }
+
+priv fn Tree.raw_name(d: Tree, node: u32) -> [u8] {
+    let n = d.nodes[node.to_u64()]
+    d.names.view_range(n.name_at.to_u64(), n.name_at.to_u64() + n.name_len.to_u64())
+}
+
+/// Empty for the root.
+pub fn Tree.name(d: Tree, node: u32) -> str { std.text.from_utf8_lossy(d.raw_name(node)) }
+
+/// The path below the root, without a leading slash.
+pub fn Tree.below(d: Tree, node: u32) -> str {
+    let out = ""
+    let at = node
+    while at != 0 {
+        out = if out.is_empty() { d.name(at) } else { "${d.name(at)}/$out" }
+        at = d.parent(at)
+    }
+    out
+}
+
+pub fn Tree.find(d: Tree, below: str) -> u32 {
+    let at: u32 = 0
+    for part in below.split("/") {
+        let c = d.nodes[at.to_u64()].first
+        while c != NONE && !std.bytes.eq(d.raw_name(c), part) { c = d.nodes[c.to_u64()].next }
+        if c == NONE { return if d.is_dir(at) { at } else { d.parent(at) } }
+        at = c
+    }
+    at
+}
+
+/// The folders from just under the root down to `node`.
+pub fn Tree.trail(d: Tree, node: u32) -> Vec<u32> {
+    let up: Vec<u32> = []
+    let at = node
+    while at != 0 { up.push(at); at = d.parent(at) }
+    let out: Vec<u32> = []
+    for i in 0..up.len() { out.push(up[up.len() - 1 - i]) }
+    out
+}
+
+priv fn starts_at(name: [u8], at: u64, want: [u8]) -> bool {
+    for j in 0..want.len { if std.text.ascii_lower(name[at + j]) != want[j] { break false } } else { true }
+}
+
+/// True when `name` holds `want`, which must already be in lower case. Only A to Z are folded.
+priv fn holds(name: [u8], want: [u8]) -> bool {
+    let last = want.len - 1
+    let at: u64 = 0
+    while at + last + 16 <= name.len {
+        let first_and_last_fit = (std.simd.u8x16.load_slice(name, at).to_ascii_lower() == want[0]) & (std.simd.u8x16.load_slice(name, at + last).to_ascii_lower() == want[last])
+        let bits = first_and_last_fit.bitmask()
+        while bits != 0 {
+            if starts_at(name, at + bits.trailing_zeros().to_u64(), want) { return true }
+            bits &= bits - 1
+        }
+        at += 16
+    }
+    while at + last < name.len {
+        if starts_at(name, at, want) { return true }
+        at += 1
+    }
+    false
+}
+
+priv const SEARCHED_TOGETHER: u64 = 256
+
+/// The `most` largest folders and files whose own name holds `query`.
+pub fn Tree.search(d: Tree, query: str, most: u64) -> Vec<Part> {
+    let want = std.text.ascii_lower_str(query)
+    let out: Vec<Part> = []
+    if want.is_empty() || most == 0 { return out }
+    let least: u64 = 0
+    let from: u64 = 1
+    while from < d.nodes.len() {
+        let end = std.num.min(from + SEARCHED_TOGETHER, d.nodes.len())
+        let (first, last) = (d.nodes[from], d.nodes[end - 1])
+        if d.at != 0 && !holds(d.names.view_range(first.name_at.to_u64(), last.name_at.to_u64() + last.name_len.to_u64()), want) { from = end; continue }
+        for i in from..end {
+            let n = d.nodes[i]
+            if !n.known || n.bytes <= least { continue }
+            if !holds(d.raw_name(i.to_u32()), want) { continue }
+            out.push(Part { node: i.to_u32(), bytes: n.bytes })
+            let at = out.len() - 1
+            while at > 0 && out[at - 1].bytes < out[at].bytes { out.swap(at - 1, at); at -= 1 }
+            if out.len() > most { out.truncate(most) }
+            if out.len() == most { least = out[most - 1].bytes }
+        }
+        from = end
+    }
+    out
+}

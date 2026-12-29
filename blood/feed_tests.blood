@@ -1,0 +1,156 @@
+namespace nanokeep
+
+priv fn size_of(bytes: u64, files: u64) -> Size { Size { shape: .Folder, bytes, files, newest: 0, whole: true } }
+
+priv fn section(at: u64, sizes: Vec<u64>, denied: bool) -> Section {
+    let items: Vec<Item> = []
+    for i in 0..sizes.len() { items.push(Item { path: "/Users/me/x$i", repo: .None, size: size_of(sizes[i], 2) }) }
+    let all = catalog()
+    let c = all.swap_remove(at) ?? category("none", "None", false, [])
+    Section { category: move c, items, skipped: [], denied }
+}
+
+test "a blocked folder reads as no access and never as zero bytes" {
+    let l = line_of(section(7, [], true), "/Users/me")
+    assert l.state == .NoAccess
+    assert l.size_text() == "No access"
+    let part = line_of(section(7, [1500], true), "/Users/me")
+    assert part.state == .Ready && part.size_text() == "1.5 KB"
+    assert part.files_text() == "2 files, part has no access"
+}
+
+test "a line carries only its largest items, written from home" {
+    let l = line_of(section(0, [9, 8, 7, 6, 5, 4, 3, 2], false), "/Users/me")
+    assert l.top.len() == TOP_ITEMS && l.count == 8 && l.bytes == 44
+    assert l.top[0].path == "~/x0"
+    assert under_home("/Users/meg/x", "/Users/me") == "/Users/meg/x"
+}
+
+test "the first picks come from the catalog and survive results and a new scan" {
+    let lines = waiting_lines()
+    assert lines.len() == 8
+    assert lines[0].picked && !lines[1].picked && !lines[7].picked
+    lines[0].picked = false
+    lines[1].picked = true
+    accept(mut lines, 0, line_of(section(0, [1000], false), ""))
+    accept(mut lines, 1, line_of(section(1, [2000], false), ""))
+    assert !lines[0].picked && lines[1].picked
+    let fresh = waiting_lines()
+    for i in 0..fresh.len() { accept(mut lines, i, fresh[i].clone()) }
+    assert lines[1].picked && lines[1].state == .Waiting && lines[1].bytes == 0
+}
+
+test "the total counts only picked lines that have been read" {
+    let lines = waiting_lines()
+    accept(mut lines, 0, line_of(section(0, [1000], false), ""))
+    accept(mut lines, 1, line_of(section(1, [5000], false), ""))
+    assert picked_total(lines) == (1000, 2)
+    lines[1].picked = true
+    assert picked_total(lines) == (6000, 4)
+    assert total_text(lines) == "Selected: 6.0 KB in 4 files"
+}
+
+test "a scan finds the sizes of a small home folder" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        let made = dir.join("home")?
+        std.sys.Fs.make_dir_all(made)?
+        let home = std.sys.Fs.resolve(made)?
+        std.sys.Fs.make_dir_all("$home/Library/Caches/one")?
+        std.sys.Fs.make_dir_all("$home/Library/Caches/com.apple.kept")?
+        std.sys.Fs.make_dir_all("$home/Downloads")?
+        std.sys.write_text("$home/Library/Caches/one/a", "some text")?
+        std.sys.write_text("$home/Library/Caches/com.apple.kept/b", "apple text")?
+        std.sys.write_text("$home/Downloads/app.dmg", "installer")?
+        std.sys.write_text("$home/Downloads/letter.txt", "mine")?
+        let found = scan(catalog(), tidy(home), "", 2000000000)
+        assert found[0].items.len() == 1 && found[0].files() == 1 && found[0].bytes() > 0
+        assert found[4].items.len() == 1 && found[4].files() == 1
+        assert found[1].items.is_empty() && !found[1].denied
+    }
+}
+
+test "a scan sends every line, rings for all it sends and remembers the result" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        std.sys.Fs.make_dir_all(dir.join("home/Library/Caches/one")?)?
+        std.sys.write_text(dir.join("home/Library/Caches/one/a")?, "some text")?
+        let from = Start { home: std.sys.Fs.resolve(dir.join("home")?)?, tmpdir: "", keep: dir.join("own/last.json")? }
+        let rings = dir.join("rings")?
+        let bell = std.sys.Fs.open(rings, .CreateNew)?
+        defer std.os.close_quiet(move bell)
+        let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+        defer (move asks).release()
+        let found: std.sync.Channel<Found> = std.sync.Channel.unbounded()
+        defer (move found).release()
+        let _ = asks.try_send(true)
+        asks.close()
+        feed_on_request(from, asks, found, bell.borrow().raw_fd())
+        let lines = waiting_lines()
+        for _i in 0..lines.len() {
+            let .Line { at, line } = found.recv()? else { fail NotFound {} }
+            assert line.state == .Ready && line.name == lines[at].name
+            accept(mut lines, at, line)
+        }
+        assert found.recv()? == .Done && found.len() == 0
+        assert lines[0].files == 1 && lines[0].top[0].path == "~/Library/Caches/one"
+        assert std.sys.Fs.read_text(rings)?.len() == lines.len() + 1
+        assert (kept(from.keep) ?? Kept { lines: [], at: 0 }).lines == lines
+    }
+}
+
+test "a scan without a home folder says so and remembers nothing" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        let from = Start { home: "home", tmpdir: "", keep: dir.join("last.json")? }
+        let found: std.sync.Channel<Found> = std.sync.Channel.unbounded()
+        defer (move found).release()
+        feed(from, found)
+        assert found.recv()? is .Failed { .. } && found.len() == 0
+        assert kept(from.keep).is_none()
+    }
+}
+
+test "closing the channel stops a scan that waits for git and remembers nothing" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep")?
+        defer dir.close_quiet()
+        let home = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$home/devv/repo")?
+        let steps: Vec<Vec<str>> = [
+            ["init", "-q"],
+            ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first"],
+            ["worktree", "add", "-q", "-b", "b", "../tree"],
+            // Every `git status` waits for this program first.
+            ["config", "core.fsmonitor", "sleep 20 #"],
+        ]
+        for words in steps {
+            let cmd = std.sys.command(GIT)
+            cmd.cwd = "$home/devv/repo"
+            for w in words { std.sys.arg(mut cmd, w) }
+            let _ = std.sys.Process.run(cmd)?
+        }
+        let from = Start { tmpdir: "", keep: "$home/last.json", home }
+        let asks: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+        defer (move asks).release()
+        let found: std.sync.Channel<Found> = std.sync.Channel.unbounded()
+        defer (move found).release()
+        for _i in 0..3 { let _ = asks.try_send(true) }
+        let others = catalog().len() - 1
+        let took: u64 = 0
+        scope {
+            let worker = fork { feed_on_request(from, asks, found, -1) }
+            for _i in 0..others { assert found.recv_timeout(20000000000) is .Ok(.Line { .. }) }
+            let start = std.perf.now_ns()
+            found.close()
+            asks.close()
+            worker.join_ok()
+            took = std.perf.now_ns() - start
+        }
+        assert took < 5000000000
+        assert found.len() == 0 && kept(from.keep).is_none()
+    }
+}

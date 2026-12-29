@@ -1,0 +1,45 @@
+namespace nanokeep
+
+pub struct Fault {
+    pub message: str,
+}
+
+pub fn printable(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b < 32 || b == 127 { '?' } else { b })
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn human(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes B" }
+    let units = ["KB", "MB", "GB", "TB"]
+    let unit: u64 = 0
+    let size: u64 = 1000
+    while unit < 3 && bytes / size >= 1000 {
+        unit += 1
+        size *= 1000
+    }
+    let name = units[unit]
+    if bytes / size >= 100 {
+        let whole = (bytes + size / 2) / size
+        return "$whole $name"
+    }
+    let tenths = (bytes + size / 20) / (size / 10)
+    let whole = tenths / 10
+    let tenth = tenths % 10
+    "$whole.$tenth $name"
+}
+
+pub fn counted(n: u64, one: str, many: str) -> str {
+    let name = if n == 1 { one } else { many }
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    "$out $name"
+}

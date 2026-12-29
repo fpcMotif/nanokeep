@@ -1,0 +1,68 @@
+namespace nanokeep
+
+pub struct Item {
+    pub path: str,
+    pub repo: Option<str>,
+    pub size: Size,
+}
+
+pub struct Section {
+    pub category: Category,
+    pub items: Vec<Item>,
+    pub skipped: Vec<Skipped>,
+    pub denied: bool,
+}
+
+pub fn Section.bytes(s: Section) -> u64 {
+    let n: u64 = 0
+    for item in s.items { n += item.size.bytes }
+    n
+}
+
+pub fn Section.files(s: Section) -> u64 {
+    let n: u64 = 0
+    for item in s.items { n += item.size.files }
+    n
+}
+
+/// Nothing of it could be read, which is not the same as empty.
+pub fn Section.unknown(s: Section) -> bool { s.denied && s.items.is_empty() }
+
+priv fn refusal(size: Size, guarded: bool, min_age: Option<i64>) -> Option<str> {
+    if size.shape == .Unread { return .Some("could not be read") }
+    if guarded && size.shape == .Link { return .Some("is a symbolic link") }
+    if size.shape == .Mounted { return .Some("is a mounted volume") }
+    if min_age.is_some() && !size.whole { return .Some("its age could not be read") }
+    .None
+}
+
+priv fn largest_first(a: Item, b: Item) -> Ordering {
+    if a.size.bytes != b.size.bytes { return b.size.bytes.cmp(a.size.bytes) }
+    a.path.cmp(b.path)
+}
+
+/// Reads all places of a category at the same time.
+pub fn read_category(c: Category, home: str, tmpdir: str, now: i64) -> Section needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let all = Gathered.new()
+    for g in move std.tasks.par_map_dynamic(c.places, 1, |p: Place| -> Gathered { gather(p, c.guarded, home, tmpdir) }) { all.append(g) }
+    let Gathered { found, skipped, denied } = move all
+    let items: Vec<Item> = []
+    for i in move found {
+        if i.size.shape == .Gone { continue }
+        if refusal(i.size, c.guarded, c.min_age) is .Some(why) {
+            skipped.push(Skipped { path: i.path.clone(), why })
+            continue
+        }
+        if c.min_age is .Some(age) {
+            if now - i.size.newest < age { continue }
+        }
+        items.push(i)
+    }
+    items.sort_by(|a: Item, b: Item| -> Ordering { largest_first(a, b) })
+    Section { category: c.clone(), items, skipped, denied }
+}
+
+/// Reads the picked categories at the same time.
+pub fn scan(picked: Vec<Category>, home: str, tmpdir: str, now: i64) -> Vec<Section> needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    std.tasks.par_map_dynamic(picked, 1, |c: Category| -> Section { read_category(c, home, tmpdir, now) })
+}

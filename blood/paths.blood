@@ -1,0 +1,72 @@
+namespace nanokeep
+
+@derive(Copy, Eq, Hash)
+pub struct Ident {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+pub fn follow(path: str) -> Option<std.sys.CStat> needs { std.os.Libc } {
+    try { .Some(std.os.stat_bytes(std.bytes.of_str(path))?) } catch { std.os.Errno { .. } => .None }
+}
+
+pub fn ident(st: std.sys.CStat) -> Ident {
+    Ident { dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) }
+}
+
+pub fn is_link(st: std.sys.CStat) -> bool { (std.sys.stat_mode(st) & 0xF000) == 0xA000 }
+
+pub fn is_folder(st: std.sys.CStat) -> bool { (std.sys.stat_mode(st) & 0xF000) == 0x4000 }
+
+pub fn os_error(code: i32) -> str {
+    let text = std.os.Errno { code }.message()
+    "$text (os error $code)"
+}
+
+pub fn io_error(e: std.sys.IoError) -> str {
+    let code: i32 = match e.kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .Exists => std.os.EEXIST,
+        .NotDir => std.os.ENOTDIR,
+        .IsDir => std.os.EISDIR,
+        .Invalid => std.os.EINVAL,
+        .Other { code } => code,
+        _ => return e.kind.message(),
+    }
+    os_error(code)
+}
+
+pub fn parts(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in path.split("/") {
+        if !p.is_empty() && p != "." { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn tidy(path: str) -> str {
+    let body = std.text.join(parts(path), "/")
+    if path.starts_with("/") { "/$body" } else { body }
+}
+
+pub fn above(path: str) -> Option<str> {
+    let names = parts(path)
+    let _ = names.pop() catch { NotFound {} => return .None }
+    .Some("/${std.text.join(names, "/")}")
+}
+
+pub fn join(dir: str, name: str) -> str {
+    if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+}
+
+pub fn lineage(path: str) -> Option<Vec<Ident>> needs { std.os.Libc } {
+    let out: Vec<Ident> = []
+    let at = path.clone()
+    loop {
+        let .Some(st) = follow(at) else { return .None }
+        out.push(ident(st))
+        let .Some(up) = above(at) else { return .Some(out) }
+        at = up
+    }
+}

@@ -1,0 +1,22 @@
+namespace nanokeep
+
+test "sizes read like the app's" {
+    assert human(0) == "0 B"
+    assert human(999) == "999 B"
+    assert human(1000) == "1.0 KB"
+    assert human(28672) == "28.7 KB"
+    assert human(483000000) == "483 MB"
+    assert human(11419365376) == "11.4 GB"
+    assert human(2000000000000000) == "2000 TB"
+}
+
+test "counts group their digits" {
+    assert counted(1, "file", "files") == "1 file"
+    assert counted(999, "file", "files") == "999 files"
+    assert counted(1234567, "file", "files") == "1,234,567 files"
+}
+
+test "control characters never reach the terminal" {
+    assert printable("a\nb\tc") == "a?b?c"
+    assert printable("plain name") == "plain name"
+}

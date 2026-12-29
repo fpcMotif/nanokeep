@@ -1,0 +1,418 @@
+namespace nanokeep.disk
+
+test "sizes add up when folders arrive before their parent" {
+    let d = example()
+    assert d.bytes(0) == 1000 && d.bytes(1) == 600 && d.bytes(2) == 400 && d.bytes(4) == 100
+    assert d.below(4) == "Code/Target" && d.below(0) == ""
+    assert d.trail(4) == [2u32, 4u32]
+    let c = d.children(0, 0)
+    assert c.len() == 2 && c[0].node == 1 && c[1].node == 2
+}
+
+test "a file with two names counts once" {
+    let d = Tree.new("/x")
+    let b = Batch.new()
+    b.links.push(Link { shared: 9, id: 0, bytes: 50 })
+    b.links.push(Link { shared: 9, id: 0, bytes: 50 })
+    b.listed.push(Listed { id: 0, loose: 0, files: 2, kids_at: 0, links_at: 0, links_end: 2 })
+    d.merge(move b)
+    assert d.bytes(0) == 50 && d.files == 2
+}
+
+test "search ignores case and puts the largest first" {
+    let d = example()
+    let all = d.search("t", 10)
+    assert all.len() == 1 && all[0].node == 4
+    assert d.search("M", 10).len() == 2
+    assert d.search("m", 1)[0].bytes == 600
+    assert d.search("", 10).is_empty() && d.search("nothing", 10).is_empty()
+}
+
+test "search finds what a look at every name finds" {
+    let letters = ["a", "b", "A", "B", "z", "Z", "@", "[", "`", "{", "-"]
+    let d = Tree.new("/x")
+    let b = Batch.new()
+    let roll: u64 = 5
+    for i in 1..3000u32 {
+        roll = std.hash.mix64(roll)
+        let name = ""
+        let (long, short) = (1 + (roll >> 8 & 63), 1 + (roll >> 8 & 7))
+        for _ in 0..if roll % 4 == 0 { long } else { short } { roll = std.hash.mix64(roll); name.push(letters[roll % letters.len()]) }
+        kid(mut b, i, name, false, roll >> 20 & 1023)
+    }
+    b.listed.push(listed(b, 0, 0, 0))
+    d.merge(move b)
+    let found: u64 = 0
+    for settled in [false, true] {
+        if settled { d = std.mem.replace(mut d, Tree.new("")).settle(1) }
+        for k in 0..200u64 {
+            roll = std.hash.mix64(roll)
+            let name = d.name((roll % 2999).to_u32() + 1)
+            let from = (roll >> 16) % name.len()
+            let query = if k % 5 == 0 { "a@$k" } else { name[from..std.num.min(name.len(), from + 1 + k % 20)].clone() }
+            let all: Vec<Part> = []
+            for i in 1..d.nodes.len().to_u32() {
+                if d.bytes(i) > 0 && std.text.ascii_lower_str(d.name(i)).contains(std.text.ascii_lower_str(query)) { all.push(Part { node: i, bytes: d.bytes(i) }) }
+            }
+            all.sort_by(larger)
+            for most in [1u64, 40, 5000] {
+                let some = d.search(query, most)
+                assert some.len() == std.num.min(all.len(), most)
+                for i in 0..some.len() { assert some[i].node == all[i].node && some[i].bytes == all[i].bytes }
+            }
+            found += all.len()
+        }
+    }
+    assert found > 1000
+}
+
+test "cells cover the map in proportion and stay inside it" {
+    let d = example()
+    let cs = cells(d, 0, 800.0, 500.0)
+    let area: f64 = 0.0
+    for c in cs {
+        assert c.rect.x >= 0.0 && c.rect.y >= 0.0 && c.rect.x + c.rect.w <= 800.0 && c.rect.y + c.rect.h <= 500.0
+        if c.depth == 0 { area += (c.rect.w * c.rect.h).to_f64() }
+    }
+    assert area > 0.97 * 400000.0 && area <= 400000.0
+    assert cs[0].node == 1 && (cs[0].rect.w * cs[0].rect.h) / 400000.0 > 0.57
+    let r = cs[0].rect
+    let .Some(at) = hit(cs, r.x + r.w * 0.5, r.y + r.h - 4.0) else { assert false; return }
+    assert cs[cs[at].top.to_u64()].node == 1
+    assert hit(cs, 900.0, 10.0) is .None
+    assert cells(d, 0, 0.0, 0.0).is_empty() && cells(Tree.new("/x"), 0, 100.0, 100.0).is_empty()
+}
+
+priv fn grown(seed: u64, folders: u64) -> Tree {
+    let d = Tree.new("/x")
+    let roll = seed * 2 + 1
+    let next: u32 = 1
+    let todo: Vec<u32> = [0]
+    for i in 0..folders {
+        if i == todo.len() { break }
+        let b = Batch.new()
+        roll = std.hash.mix64(roll)
+        for k in 0..roll % 14 {
+            roll = std.hash.mix64(roll)
+            let dir = roll % 3 == 0
+            kid(mut b, next, "n${roll % 97}-$k", dir, if dir { 0 } else { (roll >> 8) % 60 * 4096 + next.to_u64() })
+            if dir { todo.push(next) }
+            next += 1
+        }
+        b.listed.push(listed(b, todo[i], 0, (roll >> 16) % 9 * 4096))
+        d.merge(move b)
+    }
+    d
+}
+
+test "settling puts the largest child first and keeps every path and size" {
+    for seed in 0..20 {
+        let old = grown(seed, 200)
+        let paths: Map<str, u64> = Map.new()
+        for i in 0..old.nodes.len() { paths.insert(old.below(i.to_u32()), old.nodes[i].bytes) }
+        let (files, count) = (old.files, old.nodes.len())
+        let d = (move old).settle(1_800_000_000)
+        assert d.at == 1_800_000_000 && d.files == files && d.nodes.len() == count
+        let end: u32 = 0
+        for i in 0..count {
+            let n = d.nodes[i]
+            assert paths.get(d.below(i.to_u32()))? == n.bytes
+            assert n.name_at == end
+            end += n.name_len.to_u32()
+            if n.next == NONE { continue }
+            let after = d.nodes[i + 1]
+            assert n.next == i.to_u32() + 1 && after.parent == n.parent && after.bytes <= n.bytes
+        }
+        for i in 1..count { assert d.nodes[i].parent >= d.nodes[i - 1].parent && d.nodes[i].parent < i.to_u32() }
+    }
+}
+
+test "equal sizes are settled by name" {
+    let d = Tree.new("/x")
+    let b = Batch.new()
+    for name in ["pear", "Pear", "fig", "figs", "apple"] { kid(mut b, b.kids.len().to_u32() + 1, name, true, 0) }
+    b.listed.push(listed(b, 0, 0, 10))
+    d.merge(move b)
+    let s = (move d).settle(1)
+    assert [s.name(p.node) for p in s.children(0, 0)] == ["Pear", "apple", "fig", "figs", "pear"]
+}
+
+test "a path leads to its node, or to the nearest folder that is left" {
+    let d = example().settle(1)
+    for i in 0..d.nodes.len() { assert d.find(d.below(i.to_u32())) == i.to_u32() }
+    let movies = d.find("Movies")
+    assert d.is_dir(movies) && d.name(d.find("Movies/film.mov")) == "film.mov"
+    assert d.find("Movies/gone.mov") == movies && d.find("Movies/film.mov/inside") == movies
+    assert d.find("Gone/deeper") == 0 && d.find("") == 0 && d.find("movies") == 0
+}
+
+priv fn drawn(d: Tree) -> Vec<str> {
+    [
+        "${if c.node == REST { "rest" } else { d.below(c.node) }} ${c.bytes} ${c.rect.x} ${c.rect.y} ${c.rect.w} ${c.rect.h} ${c.depth} ${c.top} ${c.group} ${c.head}"
+        for c in cells(d, 0, 700.0, 500.0)
+    ]
+}
+
+test "a settled tree draws the same map" {
+    let seen: u64 = 0
+    for seed in 0..20 {
+        let old = grown(seed, 300)
+        let before = drawn(old)
+        seen += before.len()
+        assert drawn((move old).settle(1)) == before
+    }
+    assert seen > 1000
+}
+
+priv fn skewed(seed: u64, area: u64) -> Tree {
+    let d = Tree.new("/x")
+    let roll = seed
+    let b = Batch.new()
+    for id in 1..5u32 { kid(mut b, id, "f$id", true, 0) }
+    b.listed.push(listed(b, 0, 0, 0))
+    for id in 1..5u32 {
+        let from = b.kids.len()
+        roll = std.hash.mix64(roll + 1)
+        let large = 1_000_000_000 + roll % 9_000_000_000
+        kid(mut b, id * 8, "large", false, large)
+        for k in 1..2 + (roll >> 40) % 3 { kid(mut b, id * 8 + k.to_u32(), "thin$k", false, large * (100 + (roll >> 48) % 400) / area * k) }
+        b.listed.push(listed(b, id, from, 0))
+    }
+    d.merge(move b)
+    d
+}
+
+priv fn hit_by_looking_at_all(cs: Vec<Cell>, x: f32, y: f32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..cs.len() {
+        let r = cs[i].rect
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { found = .Some(i) }
+    }
+    found
+}
+
+test "the cell under a point is the one a look at every cell finds" {
+    let roll: u64 = 1
+    let (points, widened, outside_frame): (u64, u64, u64) = (0, 0, 0)
+    for seed in 0..60 {
+        for (w, h) in [(612.0f32, 592.0f32), (1500.0, 900.0), (6000.0, 5000.0), (90.0, 700.0), (5.0, 500.0)] {
+            let d = if seed % 2 == 0 { grown(seed, 300) } else { skewed(seed, (w * h).to_u64()) }
+            let cs = cells(d, 0, w, h)
+            for i in 0..cs.len() {
+                let r = cs[i].rect
+                if r.w == 1.0 || r.h == 1.0 { widened += 1 }
+                for k in 0..i { if cs[k].group && cs[k].end.to_u64() > i && (r.x + r.w > cs[k].rect.x + cs[k].rect.w || r.y + r.h > cs[k].rect.y + cs[k].rect.h) { outside_frame += 1 } }
+            }
+            for i in 0..400 {
+                roll = std.hash.mix64(roll)
+                let x = (roll & 0xFFFF).to_f32() * w * 1.02 / 65536.0
+                let y = (roll >> 16 & 0xFFFF).to_f32() * h * 1.02 / 65536.0
+                let near_a_corner = i % 2 == 0 && !cs.is_empty()
+                if near_a_corner {
+                    let r = cs[(roll >> 32) % cs.len()].rect
+                    x = r.x + (if (roll & 1) == 0 { 0.0 } else { r.w }) + (roll >> 1 & 15).to_f32() * 0.25 - 2.0
+                    y = r.y + (if (roll & 32) == 0 { 0.0 } else { r.h }) + (roll >> 6 & 15).to_f32() * 0.25 - 2.0
+                }
+                assert hit(cs, x, y) == hit_by_looking_at_all(cs, x, y)
+                points += 1
+            }
+        }
+    }
+    assert points == 120_000 && widened > 0 && outside_frame > 0
+}
+
+test "a saved tree comes back the same, for this user only" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = "${dir.path()}/new/tree"
+        assert load(file, "/x") is .None
+        for seed in 0..5 {
+            let old = grown(seed, 200)
+            old.denied = 3
+            old.skipped = 4
+            let d = (move old).settle(1_800_000_000 + seed.to_i64())
+            d.save(file)?
+            let .Some(back) = load(file, "/x") else { assert false; return }
+            assert back.root == d.root && back.at == d.at && back.files == d.files && back.denied == 3 && back.skipped == 4
+            assert back.nodes == d.nodes && back.names.view_of() == d.names.view_of()
+        }
+        assert std.sys.Fs.stat(file)?.mode & 0o777 == 0o600 && std.sys.Fs.stat("${dir.path()}/new")?.mode & 0o777 == 0o700
+        assert std.sys.Fs.list("${dir.path()}/new")?.len() == 1
+        assert load(file, "/y") is .None && load(file, "/x/") is .None && load(file, "") is .None
+        assert load("${dir.path()}/new", "/x") is .None
+        let alone = Tree.new("/x").settle(1)
+        alone.save(file)?
+        let .Some(back) = load(file, "/x") else { assert false; return }
+        assert back.nodes.len() == 1 && back.children(0, 0).is_empty()
+    }
+}
+
+test "a damaged file is no tree" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = "${dir.path()}/tree"
+        let old = example()
+        let loose_in_root = 500u64
+        old.nodes[0].bytes += loose_in_root
+        let d = (move old).settle(1_800_000_000)
+        assert [d.name(i) for i in 0..5u32] == ["", "Movies", "Code", "film.mov", "Target"]
+        assert [d.bytes(i) for i in 0..5u32] == [1500u64, 600, 400, 600, 100]
+        d.save(file)?
+        let raw = std.sys.Fs.read(file)?
+        std.sys.Fs.write(file, raw.slice(0, raw.len() - 1))?
+        assert load(file, "/Users/me") is .None
+        std.sys.Fs.write(file, [])?
+        assert load(file, "/Users/me") is .None
+
+        assert decode(raw, "/Users/me") is .Some(_)
+        for n in 0..raw.len() { assert decode(raw.view_of()[0..n], "/Users/me") is .None }
+        let longer = raw.clone()
+        longer.push('x')
+        assert decode(longer, "/Users/me") is .None
+
+        let (magic, version, count, text, time, root_len) = (0u64, 4u64, 8u64, 16u64, 24u64, 56u64)
+        for (at, value) in [(magic, 0u32), (version, 0x0002_6B73), (time, 0), (time + 4, 0x8000_0000), (count, 4), (count, 0), (count + 4, 1), (text, 0xFFFF_FFFF), (text + 4, 0xFFFF_FFFF), (root_len, 8), (root_len + 4, 0xFFFF_FFFF)] { assert !loads_with(raw, at, value) }
+        let nodes = HEAD + d.root.len()
+        let (bytes, parent, first, next, name_at, name_len_and_dir) = (0u64, 8u64, 12u64, 16u64, 20u64, 24u64)
+        for (node, field, value) in [
+            (1u64, parent, 1u32), (3, parent, 3), (3, parent, 2), (2, parent, 1), (0, parent, 1)
+            (1, first, 1), (1, first, 5), (1, first, 4), (3, first, 4), (4, first, 0), (1, first, NONE)
+            (1, next, 3), (4, next, 5), (1, next, NONE), (0, next, 1)
+            (2, name_at, 0), (4, name_len_and_dir, 0x0101_0007), (0, name_len_and_dir, 0x0101_0001), (1, name_len_and_dir, 0x0100_0006)
+            (1, bytes, 599), (0, bytes, 999), (2, bytes, 601)
+        ] { assert !loads_with(raw, nodes + node * NODE + field, value) }
+        let names = nodes + 5 * NODE
+        let (movi, mo_zero_i, mo_slash_i) = (0x69_76_6F_4Du32, 0x69_00_6F_4Du32, 0x69_2F_6F_4Du32)
+        assert loads_with(raw, names, movi) && !loads_with(raw, names, mo_zero_i) && !loads_with(raw, names, mo_slash_i)
+    }
+}
+
+priv fn loads_with(raw: Vec<u8>, at: u64, value: u32) -> bool {
+    let bad = raw.clone()
+    bad.put_u32_le(at, value)
+    decode(bad, "/Users/me") is .Some(_)
+}
+
+priv fn asked_about_every_node(d: Tree) -> u64 {
+    let seen = cells(d, 0, 700.0, 500.0).len() + d.search("n", 40).len()
+    for i in 0..d.nodes.len().to_u32() { seen += d.children(i, 0).len() + d.trail(i).len() + d.find(d.below(i)).to_u64() }
+    seen
+}
+
+test "a file with any one byte changed is refused or harmless" {
+    let raw = encoded(grown(3, 12).settle(1_800_000_000))
+    let refused: u64 = 0
+    let seen: u64 = 0
+    for at in 0..raw.len() {
+        for flip in [1u8, 2, 0x10, 0x80, 0xFF] {
+            let bad = raw.clone()
+            bad.set(at, bad.byte(at) ^ flip)
+            if decode(bad, "/x") is .Some(d) { seen += asked_about_every_node(d) } else { refused += 1 }
+        }
+    }
+    assert seen > 0 && refused > raw.len()
+}
+
+priv fn served(root: str, file: str, asks: Vec<Ask>, stopped: bool, bell: i32) -> Vec<News> needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Clock, Folder } {
+    let ask: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    defer (move ask).release()
+    for a in asks { let _ = ask.send(a) }
+    ask.close()
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    serve(root, file, ask, std.sync.Atomic.new(stopped), news, bell)
+    (move news).into_vec()
+}
+
+priv fn kinds(news: Vec<News>) -> str {
+    let out = ""
+    for n in news {
+        let kind = match n { .Saved(_) => "saved", .Count { .. } => "count", .Growing(_) => "growing", .Done(_) => "done" }
+        if !out.ends_with(kind) { out.push(if out.is_empty() { kind } else { " $kind" }) }
+    }
+    out
+}
+
+test "the reader shows the saved tree and reads again when it is missing, old, or asked to" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_800_000_000))
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${dir.path()}/home"
+        std.sys.Fs.make_dir_all("$root/a/b")?
+        std.sys.Fs.write("$root/a/b/big.bin", Vec.filled(2_000_000, 120u8))?
+        let file = "${dir.path()}/kept/tree"
+
+        assert kinds(served(root, file, [.Open], true, -1)) == "" && !std.sys.Fs.exists(file)?
+
+        let first = served(root, file, [.Open], false, -1)
+        assert kinds(first) == "count done"
+        let .Done(done) = first[first.len() - 1] else { assert false; return }
+        let .Some(kept) = load(file, root) else { assert false; return }
+        assert kept.nodes == done.nodes && kept.at == 1_800_000_000 && done.at == kept.at && done.files == 1
+
+        assert kinds(served(root, file, [.Open], false, -1)) == "saved"
+        assert kinds(served(root, file, [.Open, .Read], false, -1)) == "saved count done"
+        assert kinds(served(root, file, [.Read, .Read], false, -1)) == "count done count done"
+
+        for (age, news) in [(3600i64, "saved"), (3601, "saved count done"), (-1, "saved count done")] {
+            let d = read_now(root, std.sync.Atomic.new(false))
+            d.at -= age
+            d.save(file)?
+            assert kinds(served(root, file, [.Open], false, -1)) == news
+        }
+
+        std.sys.Fs.write("${dir.path()}/not-a-folder", [])?
+        assert kinds(served(root, "${dir.path()}/not-a-folder/tree", [.Open], false, -1)) == "count done"
+    }
+}
+
+test "the reader shows the tree while it grows only when there is none to show" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_800_000_000))
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${dir.path()}/home"
+        for i in 0..40 { std.sys.Fs.make_dir_all("$root/${i / 10}/$i")? }
+        let news = served(root, "${dir.path()}/tree", [.Open, .Read], false, -1)
+        assert kinds(news) == "growing count done count done"
+        let .Growing(some) = news[0] else { assert false; return }
+        let .Done(all) = news[news.len() - 1] else { assert false; return }
+        assert some.at == 0 && all.nodes.len() == 45
+        for i in 1..some.nodes.len().to_u32() { if some.nodes[i.to_u64()].known { assert all.below(all.find(some.below(i))) == some.below(i) } }
+    }
+}
+
+test "the reader rings once for each piece of news" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${dir.path()}/home"
+        std.sys.Fs.make_dir_all("$root/a")?
+        let file = "${dir.path()}/tree"
+        let rung = "${dir.path()}/rung"
+        let bell = std.os.open(rung, std.os.O_WRONLY | std.os.O_CREAT, 0o600)?
+        let news = served(root, file, [.Open, .Open, .Read], false, bell.borrow().raw_fd())
+        std.os.close(move bell)?
+        assert news.len() >= 4 && std.sys.Fs.stat(rung)?.len == news.len()
+        let closed: i32 = 9999
+        assert kinds(served(root, file, [.Open], false, closed)) == "saved"
+    }
+}
+
+test "reading a real folder finds every byte that stat reports" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        std.sys.Fs.make_dir_all("$root/a/b")?
+        std.sys.Fs.write("$root/a/b/big.bin", Vec.filled(2_000_000, 120u8))?
+        std.sys.Fs.write("$root/a/small.txt", Vec.filled(5, 120u8))?
+        let d = read_now(root, std.sync.Atomic.new(false))
+        assert d.files == 2 && d.denied == 0
+        assert d.search("big.bin", 5)[0].bytes >= 2_000_000
+        assert d.bytes(0) > d.search("big.bin", 5)[0].bytes
+    }
+}

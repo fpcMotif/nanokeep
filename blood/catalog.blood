@@ -1,0 +1,82 @@
+namespace nanokeep
+
+const DAY: i64 = 86400
+
+@derive(Copy, Eq)
+pub enum Keep { Everything, NotApple, Installers }
+
+@derive(Copy, Eq)
+pub enum Source { Children, Sessions, Worktrees, Temporary }
+
+pub struct Place {
+    pub dir: str,
+    pub source: Source,
+    pub keep: Keep,
+}
+
+pub struct Category {
+    pub name: str,
+    pub title: str,
+    pub preselected: bool,
+    pub min_age: Option<i64>,
+    pub guarded: bool,
+    pub places: Vec<Place>,
+}
+
+pub fn Keep.accepts(k: Keep, name: str) -> bool {
+    match k {
+        .Everything => true,
+        .NotApple => !name.starts_with("com.apple."),
+        .Installers => name.ends_with(".dmg") || name.ends_with(".pkg"),
+    }
+}
+
+priv fn children(dirs: Vec<str>, keep: Keep) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for dir in dirs { out.push(Place { dir: dir.clone(), source: .Children, keep }) }
+    out
+}
+
+priv fn developer() -> Vec<Place> {
+    let out = children([
+        "Library/Developer/Xcode/DerivedData",
+        "Library/Developer/Xcode/iOS DeviceSupport",
+        "Library/Developer/Xcode/macOS DeviceSupport",
+        "Library/Developer/Xcode/UserData/Previews",
+        "Library/Developer/CoreSimulator/Caches",
+    ], .Everything)
+    out.push(Place { dir: "", source: .Worktrees, keep: .Everything })
+    out
+}
+
+priv fn sessions() -> Vec<Place> {
+    let out: Vec<Place> = []
+    for dir in [".claude/projects", ".codex/sessions", ".codex/archived_sessions"] {
+        out.push(Place { dir: dir.clone(), source: .Sessions, keep: .Everything })
+    }
+    out
+}
+
+priv fn category(name: str, title: str, preselected: bool, move places: Vec<Place>) -> Category {
+    Category { name: name.clone(), title: title.clone(), preselected, min_age: .None, guarded: true, places }
+}
+
+pub fn catalog() -> Vec<Category> {
+    let packages: Vec<str> = [".npm/_cacache", ".bun/install/cache", ".cache/uv", ".cache/zig", ".cargo/registry/cache", ".gradle/caches"]
+    let agents = category("agents", "Agent sessions", false, sessions())
+    agents.min_age = .Some(30 * DAY)
+    let temporary = category("temporary", "Temporary files", true, [Place { dir: "", source: .Temporary, keep: .NotApple }])
+    temporary.min_age = .Some(3 * DAY)
+    let trash = category("trash", "Trash", false, children([".Trash"], .Everything))
+    trash.guarded = false
+    let out: Vec<Category> = []
+    out.push(category("caches", "Caches", true, children(["Library/Caches"], .NotApple)))
+    out.push(category("packages", "Package caches", false, children(packages, .Everything)))
+    out.push(category("developer", "Developer", false, developer()))
+    out.push(agents)
+    out.push(category("installers", "Installers", false, children(["Downloads"], .Installers)))
+    out.push(category("logs", "Logs", true, children(["Library/Logs"], .Everything)))
+    out.push(temporary)
+    out.push(trash)
+    out
+}

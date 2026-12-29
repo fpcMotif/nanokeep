@@ -1,0 +1,81 @@
+/// What a click costs, in the program itself.
+namespace nanokeep.app
+
+/// Sorts `count` times and shows each result in a window that nobody sees.
+priv fn bench_sort(count: u64) -> u8 needs { ui.WindowHost, Kernel, std.sys.Clock, std.sys.Stdio } {
+    let s = State { me: Kernel.uid(), due: false, ask: false }
+    let sampler = Sampler.new()
+    s.rows = sampler.read()
+    s.fill(false)
+    let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    if !r.next(mut s, shell, draw_main, update) || !r.is_open(ui.app.MAIN) { return 2 }
+    for i in 0..count {
+        while s.ahead() {}
+        let start = std.sys.Clock.now()
+        if !r.send(mut s, ui.app.MAIN, Msg.List { event: .Sort(i % COLUMNS.len) }, update) { return 2 }
+        if !r.next(mut s, shell, draw_main, update) { return 2 }
+        let ms = (std.sys.Clock.now() - start).to_f64() / 1.0e6
+        std.sys.Stdio.write_out("sort_ms=${std.text.fmt_f64_fixed(ms, 3)}\n") catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}
+
+/// Times the window's own work for clicks of one kind. `round` gives clicks that follow each other without a
+/// pause. They are timed together, because the clock ticks every 42 ns and the processor works ahead of it. Then
+/// single clicks are timed after a pause, in which other programs take over the processor and its caches.
+priv fn time_clicks(name: str, mut s: State, round: (State) -> Vec<Msg>) needs { std.sys.Clock, std.sys.Stdio } {
+    let count: u64 = 0
+    let sum: u64 = 0
+    while count < 4000 {
+        while s.ahead() {}
+        let all = round(s)
+        count += all.len()
+        let start = std.perf.now_ns()
+        for msg in move all {
+            let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+            update(mut s, move msg, mut cmds)
+        }
+        sum += std.perf.now_ns() - start
+    }
+    let single: Vec<u64> = []
+    for _ in 0..100 {
+        while s.ahead() {}
+        let msg = round(s)[0].clone()
+        let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+        std.sys.Clock.sleep(std.time.millis(10))
+        let start = std.perf.now_ns()
+        update(mut s, move msg, mut cmds)
+        single.push(std.perf.now_ns() - start)
+    }
+    single.sort()
+    std.sys.Stdio.write_out("$name\t${std.text.fmt_f64_fixed(sum.to_f64() / count.to_f64(), 1)}\t${single[50]}\t${single[95]}\n") catch { std.sys.IoError { .. } => return }
+}
+
+priv fn to(index: u64) -> hero.Navigation { hero.Navigation { index, target: ui.Id.none(), from_key: false } }
+
+/// Every kind of click, on the processes of this Mac and on a real folder.
+priv fn bench_clicks(folder: str) -> u8 needs { Kernel, nanokeep.disk.Folder, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+    let s = State { me: Kernel.uid(), home: folder.clone(), skin: true }
+    let sampler = Sampler.new()
+    s.rows = sampler.read()
+    s.fill(false)
+    s.plant(nanokeep.disk.read_now(folder, std.sync.Atomic.new(false)))
+    std.sys.Stdio.write_out("click\tns\tns after a pause\tp95 after a pause\n") catch { std.sys.IoError { .. } => return 1 }
+    time_clicks("sort", mut s) { _s => [Msg.List { event: .Sort(i % 2 * 7) } for i in 0..40] }
+    time_clicks("filter", mut s) { _s => [Msg.Pick { to: to(i % 2 * 2) } for i in 0..40] }
+    time_clicks("process", mut s) { s => [Msg.List { event: .Pick(i * 7 % s.tables.now.len()) } for i in 0..40] }
+    time_clicks("page", mut s) { _s => [Msg.Go { to: to(i % 3) } for i in 0..40] }
+    s.page = .Cleanup
+    time_clicks("select", mut s) { s => [Msg.Choose { at: i % s.lines.len() } for i in 0..40] }
+    time_clicks("open", mut s) { s => [Msg.Open { at: i / 2 % s.lines.len() } for i in 0..40] }
+    s.page = .Disk
+    time_clicks("folder", mut s) { s =>
+        let out: Vec<Msg> = []
+        for node in s.places.nodes { if node != USED && node != s.focus { out.push(.Look { node }) } }
+        out
+    }
+    time_clicks("theme", mut s) { _s => [if i % 2 == 0 { Msg.Theme { event: .Open { trigger: ui.Id.none(), first: ui.Id.none() } } } else { Msg.Theme { event: .List { event: .Pick(i / 2 % 5) } } } for i in 0..40] }
+    0
+}

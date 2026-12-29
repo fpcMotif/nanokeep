@@ -1,0 +1,104 @@
+/// The window's colour themes, resolved once so that a change only picks another one.
+namespace nanokeep.app
+
+@derive(Copy, Eq)
+pub enum Palette { Blood, Graphite, Midnight, Moss, Paper }
+
+pub fn palettes() -> Vec<Palette> { [.Blood, .Graphite, .Midnight, .Moss, .Paper] }
+
+/// The name in the picker. It is also the word kept in the settings file.
+pub fn Palette.title(p: Palette) -> str {
+    match p {
+        .Blood => "Blood"
+        .Graphite => "Graphite"
+        .Midnight => "Midnight"
+        .Moss => "Moss"
+        .Paper => "Paper"
+    }
+}
+
+pub fn Palette.parse(word: str) -> Option<Palette> {
+    for p in palettes() {
+        if p.title() == word.trim() { return .Some(p) }
+    }
+    .None
+}
+
+/// Levels of nesting on the size map that get their own colour.
+pub const LEVELS: u64 = 4
+
+/// One theme and the size map's colours in it.
+pub struct Coat {
+    pub palette: Palette
+    pub theme: hero.theme.Theme
+    /// `hero.table` 0.2.0 lights every row when the pointer is over one of them. In this theme that light is the table's own colour.
+    pub table: hero.theme.Theme
+    /// A folder drawn with its contents inside.
+    pub open: [hero.core.RgbaColor; 4]
+    /// A folder drawn as one cell.
+    pub folder: [hero.core.RgbaColor; 4]
+    pub file: [hero.core.RgbaColor; 4]
+    pub rest: hero.core.RgbaColor
+}
+
+@derive(Copy) priv struct Seed {
+    page: u32
+    card: u32
+    /// Behind cards: the table's header and the tracks of tabs.
+    tray: u32
+    control: u32
+    chosen: u32
+    line: u32
+    text: u32
+    quiet: u32
+    accent: u32
+    warning: u32
+}
+
+priv fn Palette.seed(p: Palette) -> Seed {
+    match p {
+        .Blood => Seed { page: 0x0b0809, card: 0x1a1416, tray: 0x130e10, control: 0x2a2123, chosen: 0x513339, line: 0x392c2e, text: 0xf4eae4, quiet: 0xa8979a, accent: 0xd8152d, warning: 0xffb066 }
+        .Graphite => Seed { page: 0x111113, card: 0x1a1a1d, tray: 0x151517, control: 0x28282d, chosen: 0x3a3a41, line: 0x2e2e34, text: 0xededf0, quiet: 0x9b9ba4, accent: 0xd6d6dc, warning: 0xe8b45a }
+        .Midnight => Seed { page: 0x0b0f17, card: 0x131a26, tray: 0x0f151f, control: 0x1f2937, chosen: 0x2c3a50, line: 0x263245, text: 0xe6edf7, quiet: 0x8b9ab0, accent: 0x7aa2ff, warning: 0xf0b860 }
+        .Moss => Seed { page: 0x0d110e, card: 0x161c17, tray: 0x111612, control: 0x232b25, chosen: 0x344138, line: 0x2b352d, text: 0xe9efe6, quiet: 0x93a193, accent: 0x8fc77a, warning: 0xe6bd62 }
+        .Paper => Seed { page: 0xf6f3ee, card: 0xfffdfa, tray: 0xefeae2, control: 0xe8e1d6, chosen: 0xfffdfa, line: 0xddd5c8, text: 0x24201c, quiet: 0x6b635a, accent: 0xa8481f, warning: 0xb86e00 }
+    }
+}
+
+priv fn solid(rgb: u32) -> Option<hero.core.RgbaColor> { .Some(hero.core.rgba32(rgb << 8 | 0xff)) }
+
+pub fn Palette.theme(p: Palette) -> hero.theme.Theme {
+    let s = p.seed()
+    hero.theme.ThemeDocument {
+        appearance: if p == .Paper { .Light } else { .Dark }
+        preset: if p == .Blood { .BloodRed } else { .Default }
+        background: solid(s.page), surface: solid(s.card), surface_secondary: solid(s.tray), surface_tertiary: solid(s.control)
+        default: solid(s.control), segment: solid(s.chosen), border: solid(s.line), separator: solid(s.control)
+        foreground: solid(s.text), muted: solid(s.quiet), accent: solid(s.accent), warning: solid(s.warning)
+        radius: .Some(6.0), font_xs: .Some(11.5), font_sm: .Some(13.0), font_md: .Some(15.0), font_lg: .Some(18.0), font_xl: .Some(26.0)
+    }.resolve()
+}
+
+/// `part` of `toward` mixed into the card, less when the map's text would be hard to read on it.
+priv fn tint(t: hero.theme.Theme, toward: hero.core.RgbaColor, part: f32) -> hero.core.RgbaColor {
+    let p = part
+    let c = hero.core.mix_oklab(t.surface, toward, p)
+    while hero.core.contrast(t.foreground, c) < 4.5 && p > 0.01 {
+        p *= 0.9
+        c = hero.core.mix_oklab(t.surface, toward, p)
+    }
+    c
+}
+
+pub fn Palette.coat(p: Palette) -> Coat {
+    let t = p.theme()
+    let coat = Coat { palette: p, theme: t.clone(), table: hero.theme.Theme { default: t.surface, default_hover: .Some(t.surface), ..t.clone() }, open: [t.surface; 4], folder: [t.surface; 4], file: [t.surface; 4], rest: t.surface_secondary }
+    let plain = hero.core.mix_oklab(t.muted, t.accent, 0.18)
+    for d in 0..LEVELS {
+        let more = d.to_f32() * 0.06
+        coat.open[d] = tint(t, t.accent, 0.12 + more)
+        coat.folder[d] = tint(t, t.accent, 0.40 + more)
+        coat.file[d] = tint(t, plain, 0.16 + more * 0.7)
+    }
+    coat
+}

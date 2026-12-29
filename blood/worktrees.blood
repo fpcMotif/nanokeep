@@ -1,0 +1,199 @@
+namespace nanokeep
+
+const GIT: str = "/usr/bin/git"
+const GIT_LIMIT_NS: u64 = 30000000000
+const REPO_DEPTH: u64 = 2
+const SPOTS_PER_JOB: u64 = 16
+const LONGEST_POINTER: u64 = 4096
+
+priv struct Spot {
+    path: str,
+    depth: u64,
+}
+
+priv struct Repo {
+    dir: str,
+    id: Ident,
+}
+
+priv struct Look {
+    repo: Option<Repo>,
+    spots: Vec<Spot>,
+}
+
+priv struct Linked {
+    path: str,
+    main: str,
+    head: str,
+    branch: bool,
+    blocked: bool,
+}
+
+priv fn repo_roots() -> Vec<str> {
+    ["devv", "Developer", "Projects", "projects", "code", "Code", "src", "work", "repos", "git", "GitHub", "github", "Documents/GitHub", ".codex/worktrees", ".claude/worktrees"]
+}
+
+priv fn passed_over(name: str) -> bool {
+    let names: Vec<str> = ["node_modules", "target", "zig-out", "build", "dist", "vendor", "DerivedData", "Library", "Pods"]
+    name.starts_with(".") || name.ends_with("-cache") || names.contains(name)
+}
+
+priv fn git_folder(dir: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    let dot = join(dir, ".git")
+    let .Some(st) = follow(dot) else { return .None }
+    if is_folder(st) { return .Some(dot) }
+    let text = try {
+        std.sys.Fs.read_regular_bounded(dot, LONGEST_POINTER)?.to_str()?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let line = text.trim()
+    if !line.starts_with("gitdir:") { return .None }
+    let named = line["gitdir:".len()..line.len()].trim()
+    let folder = if named.starts_with("/") { named } else { join(dir, named) }
+    let .Some(up) = above(folder) else { return .None }
+    if !up.ends_with("/worktrees") { return .Some(folder) }
+    above(up)
+}
+
+priv fn linked_repo(dir: str) -> Option<Repo> needs { std.os.Libc, std.sys.Fs } {
+    let .Some(shared) = git_folder(dir) else { return .None }
+    let .Some(trees) = follow(join(shared, "worktrees")) else { return .None }
+    if !is_folder(trees) { return .None }
+    let .Some(st) = follow(shared) else { return .None }
+    .Some(Repo { dir: dir.clone(), id: ident(st) })
+}
+
+priv fn look(s: Spot) -> Look needs { std.os.Libc, std.sys.Fs } {
+    let out = Look { repo: linked_repo(s.path), spots: [] }
+    if s.depth == 0 { return out }
+    let entries = try {
+        let dir = std.os.DirFd.open_dir(s.path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.list_dir()?
+    } catch { std.os.Errno { .. } => return out }
+    for e in entries {
+        if e.kind is .Dir && !passed_over(e.name) { out.spots.push(Spot { path: join(s.path, e.name), depth: s.depth - 1 }) }
+    }
+    out
+}
+
+priv fn repos_with_worktrees(home: str) -> Vec<Repo> needs { std.os.Libc, std.sys.Fs, std.tasks.Tasks } {
+    let level: Vec<Spot> = []
+    let roots: Set<Ident> = Set.new()
+    for name in repo_roots() {
+        let path = join(home, name)
+        let .Some(st) = follow(path) else { continue }
+        if is_folder(st) && roots.insert(ident(st)) { level.push(Spot { path, depth: REPO_DEPTH }) }
+    }
+    let seen: Set<Ident> = Set.new()
+    let out: Vec<Repo> = []
+    while !level.is_empty() {
+        let next: Vec<Spot> = []
+        for l in move std.tasks.par_map_dynamic(level, SPOTS_PER_JOB, |s: Spot| -> Look { look(s) }) {
+            let Look { repo, spots } = move l
+            next.append_move(spots)
+            if repo is .Some(r) {
+                if seen.insert(r.id) { out.push(r) }
+            }
+        }
+        level = next
+    }
+    out
+}
+
+/// What git printed, or `.None` when it failed, took too long or the scan was stopped.
+priv fn git(tool: str, dir: str, words: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(tool)
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dir)
+    for w in words { std.sys.arg(mut cmd, w) }
+    cmd.env = .Some(["LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    let ended = child.wait_within(GIT_LIMIT_NS) catch { std.sys.IoError { .. } => .None }
+    if ended.is_none() {
+        (move child).abort()
+        return .None
+    }
+    let out = (move child).close()?
+    if out.status is .Code { code: 0 } { .Some(out.stdout) } else { .None }
+}
+
+/// `/usr/bin/git` looks for the real git on every call, and that takes longer than most answers.
+priv fn real_git() -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let .Some(folder) = git(GIT, "/", ["--exec-path"])? else { return GIT.clone() }
+    join(folder.trim(), "git")
+}
+
+priv fn linked_in(text: str) -> Vec<Linked> {
+    let out: Vec<Linked> = []
+    for field in text.split("\0") {
+        if field.starts_with("worktree ") {
+            let path = field["worktree ".len()..field.len()].clone()
+            let main = if out.is_empty() { path.clone() } else { out[0].path.clone() }
+            out.push(Linked { path, main, head: "", branch: false, blocked: false })
+            continue
+        }
+        if out.is_empty() { continue }
+        let last = out.len() - 1
+        if field.starts_with("HEAD ") { out[last].head = field["HEAD ".len()..field.len()].clone() }
+        if field.starts_with("branch refs/heads/") { out[last].branch = true }
+        if field == "bare" || field.starts_with("locked") || field.starts_with("prunable") { out[last].blocked = true }
+    }
+    out
+}
+
+/// Whether git can remove a worktree and no work is lost, or `.None` when git can't tell.
+priv fn is_spare(tool: str, t: Linked) -> Option<bool> needs { std.sys.Process } fails { std.sys.IoError } {
+    let held = t.branch
+    if !held {
+        let .Some(names) = git(tool, t.path, ["for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/tags", "refs/remotes"])? else { return .None }
+        held = !names.trim().is_empty()
+    }
+    let words: Vec<str> = ["status", "--porcelain", "--untracked-files=normal"]
+    // A worktree whose commit is nowhere else stays, whatever its files look like. All that is left
+    // to ask is whether git can read it, and one path that never changes answers that sooner.
+    if !held { words.append_move(["--", ".git"]) }
+    let .Some(changes) = git(tool, t.path, words)? else { return .None }
+    .Some(held && changes.trim().is_empty())
+}
+
+priv fn check(tool: str, t: Linked) -> Gathered needs { std.os.Libc, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let g = Gathered.new()
+    let there = try { is_folder(std.os.lstat(t.path)?) } catch { std.os.Errno { .. } => false }
+    // Git writes zeros for a branch that has no commit yet.
+    if t.blocked || !there || t.head.replace("0", "").is_empty() { return g }
+    match is_spare(tool, t) catch { std.sys.IoError { .. } => .None } {
+        .None => g.skip(t.path, "git could not check it"),
+        .Some(false) => {},
+        .Some(true) => {
+            let size = measure([Root { path: t.path.clone(), dev: .None }])[0]
+            g.found.push(Item { path: t.path.clone(), repo: .Some(t.main.clone()), size })
+        },
+    }
+    g
+}
+
+pub fn spare_worktrees(home: str) -> Gathered needs { std.os.Libc, std.sys.Fs, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let g = Gathered.new()
+    let repos = repos_with_worktrees(home)
+    if repos.is_empty() { return g }
+    let tool = real_git() catch {
+        e => {
+            g.skip(GIT, "could not run, so no worktree was checked: ${io_error(e)}")
+            return g
+        },
+    }
+    let lists = std.tasks.par_map_dynamic(repos, 1, |r: Repo| -> Option<str> { git(tool, r.dir, ["worktree", "list", "--porcelain", "-z"]) catch { std.sys.IoError { .. } => .None } })
+    let trees: Vec<Linked> = []
+    for i in 0..repos.len() {
+        let .Some(text) = lists[i] else {
+            g.skip(repos[i].dir, "git could not list its worktrees")
+            continue
+        }
+        for t in move linked_in(text) { if t.path != t.main { trees.push(t) } }
+    }
+    for part in move std.tasks.par_map_dynamic(trees, 1, |t: Linked| -> Gathered { check(tool, t) }) { g.append(part) }
+    g
+}

@@ -1,0 +1,63 @@
+namespace nanokeep
+
+const VERSION: u64 = 1
+const LONGEST_RESULT: u64 = 1048576
+/// More bytes or files than a disk holds, and still so few that sums of them can't overflow.
+const MOST: u64 = 1125899906842624
+
+/// The result of the last complete scan.
+pub struct Kept {
+    pub lines: Vec<Line>,
+    /// When that scan began, in seconds since 1970.
+    pub at: i64,
+}
+
+@derive(std.Json)
+priv struct Saved {
+    version: u64,
+    at: i64,
+    lines: Vec<Line>,
+}
+
+/// Remembers a result in `file`, for this user only.
+priv fn remember(file: str, move lines: Vec<Line>, at: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(folder) = above(file) else { fail std.sys.io(.NotFound, file) }
+    if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 0o700)? }
+    let text = std.json.encode(Saved { version: VERSION, at, lines })
+    let out = std.sys.AtomicFile.create(file, 0o600)?
+    {
+        errdefer std.sys.AtomicFile.abort(move out)
+        out.write_all(std.bytes.of_str(text))?
+    }
+    std.sys.AtomicFile.commit(move out)?
+}
+
+/// The result that `file` remembers, or `.None` if there is none that this version could have written.
+pub fn kept(file: str) -> Option<Kept> needs { std.sys.Fs } {
+    try { kept_in(std.sys.Fs.read_regular_bounded_nofollow(file, LONGEST_RESULT)?.to_str()?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn kept_in(text: str) -> Option<Kept> {
+    let Saved { version, at, lines: old } = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return .None }
+    let lines = waiting_lines()
+    if version != VERSION || old.len() != lines.len() || at < 0 || at > MOST.to_i64() { return .None }
+    let i: u64 = 0
+    for l in move old {
+        if l.name != lines[i].name || l.title != lines[i].title || !l.possible() { return .None }
+        accept(mut lines, i, l)
+        i += 1
+    }
+    .Some(Kept { lines, at })
+}
+
+/// Whether a complete scan could have made this line.
+priv fn Line.possible(l: Line) -> bool {
+    if l.state == .Waiting || l.top.len() != std.num.min(l.count, TOP_ITEMS) { return false }
+    for t in l.top {
+        if t.bytes > MOST || printable(t.path) != t.path { return false }
+    }
+    std.num.max(std.num.max(l.bytes, l.files), std.num.max(l.count, l.skipped)) <= MOST
+}

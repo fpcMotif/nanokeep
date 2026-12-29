@@ -1,0 +1,53 @@
+namespace nanokeep.app
+
+const KINFO_BYTES: u64 = 648
+const START_AT: u64 = 0
+const PID_AT: u64 = 40
+const COMM_AT: u64 = 243
+const COMM_BYTES: u64 = 16
+const UID_AT: u64 = 420
+const RUSAGE_FLAVOR: i32 = 2
+const TASK_FLAVOR: i32 = 4
+
+pub shareable extern service Kernel {
+    fn table(@ptr name: [i32], count: u32, @ptr mut into: [u8], @ptr mut size: [u64], fresh: u64, fresh_size: u64) -> i32 = "sysctl"
+    fn table_size(@ptr name: [i32], count: u32, into: u64, @ptr mut size: [u64], fresh: u64, fresh_size: u64) -> i32 = "sysctl"
+    fn usage(pid: i32, flavor: i32, @ptr mut into: [u64]) -> i32 = "proc_pid_rusage"
+    fn info(pid: i32, flavor: i32, arg: u64, @ptr mut into: [u64], size: i32) -> i32 = "proc_pidinfo"
+    fn path(pid: i32, @ptr mut into: [u8], size: u32) -> i32 = "proc_pidpath"
+    fn timebase(@ptr mut into: [u32]) -> i32 = "mach_timebase_info"
+    fn uid() -> u32 = "getuid"
+    fn user(uid: u32, nameless: i32) -> std.ffi.CStr = "user_from_uid"
+}
+
+priv fn read_table(mut into: Vec<u8>) -> u64 needs { Kernel } {
+    let all: [i32; 3] = [1, 14, 0]
+    let size: [u64; 1] = [0]
+    for _ in 0..5 {
+        size[0] = into.len()
+        if Kernel.table(all, 3, mut into, mut size, 0, 0) == 0 { return size[0] / KINFO_BYTES }
+        let _ = Kernel.table_size(all, 3, 0, mut size, 0, 0)
+        into.resize_u8(size[0] + size[0] / 8, 0)
+    }
+    0
+}
+
+priv fn text_at(bytes: [u8], at: u64, max: u64) -> str {
+    let end = at
+    while end < at + max && bytes[end] != 0 { end += 1 }
+    std.text.from_utf8_slice(bytes[at..end]) catch { std.Malformed { .. } => "?" }
+}
+
+pub fn display_name(path: str, fallback: str) -> str {
+    if path.is_empty() { return fallback.clone() }
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        let part = parts[parts.len() - 1 - i]
+        if part.ends_with(".app") { return part[0..part.len() - 4].clone() }
+    }
+    parts[parts.len() - 1].clone()
+}
+
+pub fn user_name(uid: u32) -> str needs { Kernel } {
+    Kernel.user(uid, 0).to_str() catch { std.Malformed { .. } => "${uid}" }
+}

@@ -1,0 +1,136 @@
+namespace nanokeep.app
+
+@derive(Copy, Eq) pub enum Column { Name, Cpu, Memory, Threads, Disk, Time, Pid, User }
+
+@derive(Copy, Eq) pub enum Show { All, Apps, Mine, System }
+
+pub struct Proc {
+    pub pid: i32
+    pub uid: u32 = 0
+    pub name: str = ""
+    pub user: str = ""
+    pub bundled: bool = false
+    pub known: bool = false
+    pub cpu: f64 = 0.0
+    pub memory: u64 = 0
+    pub threads: u64 = 0
+    pub disk_rate: f64 = 0.0
+    pub cpu_ns: u64 = 0
+}
+
+pub const COLUMNS: [Column; 8] = [.Name, .Pid, .User, .Threads, .Time, .Disk, .Cpu, .Memory]
+
+pub const SHOWS: [Show; 4] = [.All, .Apps, .Mine, .System]
+
+pub fn Column.title(c: Column) -> str {
+    match c {
+        .Name => "Name"
+        .Cpu => "% CPU"
+        .Memory => "Memory"
+        .Threads => "Threads"
+        .Disk => "Disk"
+        .Time => "CPU Time"
+        .Pid => "PID"
+        .User => "User"
+    }
+}
+
+pub fn Column.starts_down(c: Column) -> bool {
+    match c {
+        .Name => false
+        .Pid => false
+        .User => false
+        _ => true
+    }
+}
+
+pub fn bytes_text(n: u64) -> str {
+    if n < 1000 { return "${n} B" }
+    let units = ["KB", "MB", "GB", "TB"]
+    let v = n.to_f64() / 1000.0
+    let u: u64 = 0
+    while v >= 1000.0 && u + 1 < units.len() {
+        v = v / 1000.0
+        u += 1
+    }
+    let digits: u64 = if v >= 100.0 { 0 } else { 1 }
+    "${std.text.fmt_f64_fixed(v, digits)} ${units[u]}"
+}
+
+priv fn two(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+pub fn duration_text(ns: u64) -> str {
+    let cs = ns / 10_000_000
+    let secs = cs / 100
+    let hours = secs / 3600
+    let minutes = secs % 3600 / 60
+    if hours > 0 { return "${hours}:${two(minutes)}:${two(secs % 60)}" }
+    "${minutes}:${two(secs % 60)}.${two(cs % 100)}"
+}
+
+pub fn Proc.cell(p: Proc, c: Column) -> str {
+    match c {
+        .Name => return p.name.clone()
+        .Pid => return "${p.pid}"
+        .User => return p.user.clone()
+        _ => {}
+    }
+    if !p.known { return "–" }
+    match c {
+        .Cpu => std.text.fmt_f64_fixed(p.cpu, 1)
+        .Memory => bytes_text(p.memory)
+        .Threads => "${p.threads}"
+        .Disk => if p.disk_rate >= 1.0 { "${bytes_text(p.disk_rate.to_u64())}/s" } else { "0" }
+        _ => duration_text(p.cpu_ns)
+    }
+}
+
+priv fn by_f64(a: f64, b: f64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+priv fn flip(o: Ordering) -> Ordering {
+    match o {
+        .Less => .Greater
+        .Greater => .Less
+        .Equal => .Equal
+    }
+}
+
+pub fn visible(rows: [Proc], show: Show, query: str, sort: Column, down: bool, me: u32) -> Vec<u64> {
+    let wanted = std.text.ascii_lower_str(query.trim())
+    let names: Vec<str> = if sort == .Name || !wanted.is_empty() { [std.text.ascii_lower_str(p.name) for p in rows] } else { [] }
+    let out: Vec<u64> = []
+    for i in 0..rows.len() {
+        let kept = match show {
+            .All => true
+            .Apps => rows[i].bundled
+            .Mine => rows[i].uid == me
+            .System => rows[i].uid != me
+        }
+        if !kept { continue }
+        if !wanted.is_empty() && !names[i].contains(wanted) && "${rows[i].pid}" != wanted { continue }
+        out.push(i)
+    }
+    out.sort_unstable_by { a, b =>
+        let x = rows[a]
+        let y = rows[b]
+        let first = match sort {
+            .Name => names[a].cmp(names[b])
+            .Cpu => by_f64(x.cpu, y.cpu)
+            .Memory => x.memory.cmp(y.memory)
+            .Threads => x.threads.cmp(y.threads)
+            .Disk => by_f64(x.disk_rate, y.disk_rate)
+            .Time => x.cpu_ns.cmp(y.cpu_ns)
+            .Pid => x.pid.cmp(y.pid)
+            .User => x.user.cmp(y.user)
+        }
+        let turned = if down { flip(first) } else { first }
+        if turned is .Equal { x.pid.cmp(y.pid) } else { turned }
+    }
+    out
+}

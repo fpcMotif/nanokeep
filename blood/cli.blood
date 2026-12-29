@@ -1,0 +1,149 @@
+namespace nanokeep
+
+const SHOWN: u64 = 5
+
+@derive(cli.Command)
+@cli.Command(
+    name: "nanokeep",
+    about: "Shows what can be cleaned up on this Mac",
+    version: "nanokeep 0.1.0",
+    after_help: "Commands:\n  scan    Show what can be cleaned and how much space it holds. Changes nothing. (default)\n\nCategories:\n  caches, packages, developer, agents, installers, logs, temporary, trash\n",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "COMMAND", help: "scan")
+    command: Option<str>,
+    @cli.Command(delimiter: ",", value_name: "CATEGORY", help: "Look at only these categories")
+    only: Vec<str>,
+    @cli.Command(delimiter: ",", value_name: "CATEGORY", help: "Leave out these categories")
+    skip: Vec<str>,
+    @cli.Command(help: "Show every item, not only the largest")
+    all: bool,
+    @cli.Command(help: "Print JSON")
+    json: bool,
+}
+
+@derive(std.Json)
+priv struct ItemJson {
+    path: str,
+    repo: Option<str>,
+    bytes: u64,
+    files: u64,
+    newest: i64,
+    complete: bool,
+}
+
+@derive(std.Json)
+priv struct SectionJson {
+    name: str,
+    title: str,
+    preselected: bool,
+    denied: bool,
+    bytes: Option<u64>,
+    files: Option<u64>,
+    items: Vec<ItemJson>,
+    skipped: Vec<Skipped>,
+}
+
+@derive(std.Json)
+priv struct ScanJson {
+    categories: Vec<SectionJson>,
+    bytes: u64,
+    files: u64,
+}
+
+priv fn chosen(a: Args) -> Vec<Category> fails { cli.Usage } {
+    let all = catalog()
+    let known: Vec<str> = []
+    for c in all { known.push(c.name.clone()) }
+    for names in [a.only.clone(), a.skip.clone()] {
+        for name in names {
+            if !known.contains(name) {
+                let list = std.text.join(known, ", ")
+                fail cli.refuse("error: no category named '$name'; pick from $list")
+            }
+        }
+    }
+    let out: Vec<Category> = []
+    for c in move all {
+        if (a.only.is_empty() || a.only.contains(c.name)) && !a.skip.contains(c.name) { out.push(c) }
+    }
+    out
+}
+
+priv fn section_json(s: Section) -> SectionJson {
+    let items: Vec<ItemJson> = []
+    for i in s.items {
+        items.push(ItemJson { path: i.path.clone(), repo: i.repo.clone(), bytes: i.size.bytes, files: i.size.files, newest: i.size.newest, complete: i.size.whole })
+    }
+    let hidden = s.unknown()
+    SectionJson {
+        name: s.category.name.clone(),
+        title: s.category.title.clone(),
+        preselected: s.category.preselected,
+        denied: s.denied,
+        bytes: if hidden { .None } else { .Some(s.bytes()) },
+        files: if hidden { .None } else { .Some(s.files()) },
+        items,
+        skipped: s.skipped.clone(),
+    }
+}
+
+/// A title, then size, files and items as far as they are given.
+priv fn row(title: str, cells: Vec<str>) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, title, 17, std.text.Char(' '))
+    for i in 0..cells.len() {
+        out.push(" ")
+        std.text.push_pad_start(mut out, cells[i], [9u64, 17, 13][i], std.text.Char(' '))
+    }
+    out.push("\n")
+    out
+}
+
+priv fn section_text(s: Section, home: str, all: bool) -> str {
+    let out = row(s.category.title, if s.unknown() { ["unknown"] } else { [human(s.bytes()), counted(s.files(), "file", "files"), counted(s.items.len(), "item", "items")] })
+    if s.denied { out.push("    macOS blocked part of this category. Give your terminal Full Disk Access to include it.\n") }
+    let most = if all { s.items.len() } else { std.num.min(s.items.len(), SHOWN) }
+    for i in s.items[0..most] {
+        out.push("    ")
+        std.text.push_pad_start(mut out, human(i.size.bytes), 9, std.text.Char(' '))
+        out.push("  ${under_home(i.path, home)}${if i.size.whole { "" } else { "  (some of it could not be read)" }}\n")
+    }
+    if s.items.len() > most { out.push("               and ${s.items.len() - most} more\n") }
+    if s.items.any(|i: Item| -> bool { i.repo.is_some() }) {
+        out.push("    Git removes worktrees together with the ignored files in them, such as a local .env.\n")
+    }
+    for k in s.skipped { out.push("      skipped  ${under_home(k.path, home)}: ${k.why}\n") }
+    out
+}
+
+priv fn show(sections: Vec<Section>, home: str, a: Args) needs { std.sys.Stdio } {
+    let bytes: u64 = 0
+    let files: u64 = 0
+    for s in sections {
+        bytes += s.bytes()
+        files += s.files()
+    }
+    let out = ""
+    if a.json {
+        let categories: Vec<SectionJson> = []
+        for s in sections { categories.push(section_json(s)) }
+        out = "${std.json.encode_pretty(ScanJson { categories, bytes, files })}\n"
+    } else {
+        for s in sections { out.push(section_text(s, home, a.all)) }
+        out.push("\n${row("Total", [human(bytes), counted(files, "file", "files")])}\nNothing was changed.\n")
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return }
+}
+
+pub fn run(a: Args) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } fails { Fault, cli.Usage } {
+    let verb = a.command ?? "scan"
+    if verb != "scan" { fail cli.refuse("error: unrecognized command '$verb'") }
+    let picked = chosen(a)?
+    let from = start()
+    if !from.home.starts_with("/") { fail Fault { message: "HOME is not set to an absolute path" } }
+    let home = tidy(from.home)
+    let now = std.sys.Clock.wall().ns / 1000000000
+    show(scan(picked, home, from.tmpdir, now), home, a)
+    0
+}

@@ -1,0 +1,16 @@
+namespace nanokeep
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        std.sys.Process.ignore_sigpipe()
+        try {
+            run(cli.parse<Args>(std.os.args())?)?
+        } catch {
+            cli.Usage { message, usage, code, kind } => cli.report(cli.Usage { message, usage, code, kind }),
+            Fault { message } => {
+                std.sys.Stdio.eprintln("Error: $message")
+                1
+            },
+        }
+    }
+}

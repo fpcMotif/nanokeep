@@ -1,0 +1,244 @@
+namespace nanokeep.app
+
+@derive(Copy, Eq) pub enum Page { Processes, Cleanup, Disk }
+
+const PAGES: [Page; 3] = [.Processes, .Cleanup, .Disk]
+
+pub enum Msg {
+    /// A worker has something.
+    Rang
+    Window { info: ui.WindowInfo }
+    Go { to: hero.Navigation }
+    Theme { event: hero.PickerEvent }
+    Pick { to: hero.Navigation }
+    Query { text: str }
+    /// Something was done to the process table.
+    List { event: hero.ListEvent }
+    Choose { at: u64 }
+    Open { at: u64 }
+    Rescan
+    /// Shows a folder of the disk, or marks a file.
+    Look { node: u32 }
+    Up
+    /// The pointer is over a cell of the map, at a point of the map.
+    Point { cell: Option<u64>, x: f32, y: f32 }
+    /// Time passes for the liquid.
+    Flow
+    Find { text: str }
+    /// Something was done to the list beside the map.
+    Largest { event: hero.ListEvent }
+    ReadDisk
+}
+
+pub struct State {
+    pub page: Page = .Processes
+    pub coats: Vec<Coat> = coats()
+    /// The theme in use, as a place in `coats`.
+    pub coat: u64 = 0
+    pub picker: hero.PickerState = theme_picker()
+    pub me: u32 = 0
+    pub rows: Vec<Proc> = []
+    pub look: Look = Look {}
+    pub query: str = ""
+    pub tables: Tables = Tables {}
+    /// The processes should be read now, without waiting for the next time.
+    pub due: bool = true
+    pub rang: bool = false
+    /// Where workers ring, or -1.
+    pub ear: i32 = -1
+    /// The time in seconds.
+    pub now: i64 = 0
+    /// The window takes the keyboard.
+    pub focused: bool = true
+    pub lines: Vec<nanokeep.Line> = nanokeep.waiting_lines()
+    /// When the lines were read, or 0.
+    pub lines_at: i64 = 0
+    /// Lines that this scan has not reached yet, one bit each. They still say what the last scan found.
+    pub old: u64 = 0
+    pub scanning: bool = false
+    /// The scanner should start.
+    pub ask: bool = true
+    pub open: Option<u64> = .None
+    pub problem: str = ""
+    pub home: str = ""
+    pub tree: nanokeep.disk.Tree = nanokeep.disk.Tree.new("")
+    pub reading: bool = false
+    /// Files read so far.
+    pub count: u64 = 0
+    /// What the disk reader should do next.
+    pub ask_disk: Option<nanokeep.disk.Ask> = .Some(.Open)
+    /// The size of the map.
+    pub room: (f32, f32) = map_size(WIDTH, HEIGHT)
+    /// The folder that fills the map.
+    pub focus: u32 = 0
+    pub places: Places = Places {}
+    /// This Mac can draw the liquid.
+    pub skin: bool = false
+    pub marked: Option<u32> = .None
+    pub over: Option<u32> = .None
+    /// Where the pointer was on the map.
+    pub pointer: Option<(f32, f32)> = .None
+    pub find: str = ""
+    pub hits: Listing = Listing {}
+}
+
+priv fn coats() -> Vec<Coat> {
+    let out: Vec<Coat> = []
+    for p in palettes() { out.push(p.coat()) }
+    out
+}
+
+priv fn theme_picker() -> hero.PickerState {
+    let names: Vec<hero.Item> = []
+    for p in palettes() { names.push(hero.Item { key: p.title(), label: p.title() }) }
+    let picker = hero.PickerState.new(move names)
+    let _ = picker.data.selected.activate(palettes()[0].title(), .Single, .Replace, true)
+    move picker
+}
+
+pub fn State.theme(s: State) -> view hero.theme.Theme { s.coats[s.coat].theme }
+
+pub fn State.wear(mut s: State, p: Palette) {
+    for i in 0..s.coats.len() { if s.coats[i].palette == p { s.coat = i } }
+    let _ = s.picker.data.selected.activate(p.title(), .Single, .Replace, true)
+}
+
+/// Makes the process table from the rows. `keep` leaves it scrolled to where it is.
+pub fn State.fill(mut s: State, keep: bool) { s.tables.fill(s.rows, s.look, s.query, s.me, keep) }
+
+/// The scanner was asked.
+pub fn State.start_scan(mut s: State) {
+    s.ask = false
+    s.scanning = true
+    s.problem = ""
+    s.old = (1 << s.lines.len()) - 1
+}
+
+/// Takes what the scanner sent. True when the screen has to be drawn again.
+pub fn State.take(mut s: State, move found: nanokeep.Found) -> bool {
+    match move found {
+        .Line { at, line } => {
+            nanokeep.accept(mut s.lines, at, move line)
+            s.old = s.old & ~(1 << at)
+        }
+        .Done => {
+            s.scanning = false
+            s.lines_at = s.now
+        }
+        .Failed { why } => {
+            s.scanning = false
+            s.old = 0
+            s.problem = move why
+        }
+    }
+    s.page == .Cleanup
+}
+
+/// Makes one more thing ready that a click may ask for. False when there is nothing left to do.
+pub fn State.ahead(mut s: State) -> bool {
+    match s.page {
+        .Processes => s.tables.ahead(s.rows, s.look, s.query, s.me)
+        .Cleanup => false
+        .Disk => s.next_place()
+    }
+}
+
+/// The map is drawn as liquid.
+pub fn State.wet(s: State) -> bool { s.skin && s.coats[s.coat].palette == .Blood }
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Rang => { s.rang = true }
+        .Window { info } => {
+            // What was behind other windows may be old.
+            s.due = s.due || info.focused && !s.focused
+            s.focused = info.focused
+            let room = map_size(info.w, info.h)
+            if room != s.room {
+                s.room = room
+                s.remake()
+            }
+        }
+        .Go { to } => {
+            s.page = PAGES[to.focus(mut cmds)]
+            s.due = true
+        }
+        .Theme { event } => { if s.picker.apply(event, mut cmds) is .Some(i) { s.coat = i } }
+        .Pick { to } => {
+            s.look.show = SHOWS[to.focus(mut cmds)]
+            s.tables.turn(s.rows, s.look, s.query, s.me)
+        }
+        .Query { text } => {
+            s.query = move text
+            s.fill(false)
+        }
+        .List { event } => {
+            if event is .Sort(i) {
+                s.look = s.look.sorted(COLUMNS[i])
+                s.tables.turn(s.rows, s.look, s.query, s.me)
+            } else { let _ = s.tables.apply(event, mut cmds) }
+        }
+        .Choose { at } => { if at < s.lines.len() { s.lines[at].picked = !s.lines[at].picked } }
+        .Open { at } => { s.open = if s.open == .Some(at) { .None } else { .Some(at) } }
+        .Rescan => { if !s.scanning { s.ask = true } }
+        .Look { node } => s.look(node)
+        .Up => s.show_place(if s.marked.is_some() { s.focus } else { s.tree.parent(s.focus) }, .None)
+        .Point { cell, x, y } => s.point(cell, x, y)
+        .Flow => {
+            let now = s.places.now
+            let _ = s.places.all[now].liquid.flow(1.0 / 60.0)
+        }
+        .Find { text } => {
+            s.find = move text
+            s.search()
+        }
+        .Largest { event } => {
+            let found = !s.find.is_empty()
+            let now = s.places.now
+            if event is .Pick(i) { s.look(if found { s.hits.nodes[i] } else { s.places.all[now].list.nodes[i] }) }
+            else if found { let _ = s.hits.items.apply(event, mut cmds) }
+            else { let _ = s.places.all[now].list.items.apply(event, mut cmds) }
+        }
+        .ReadDisk => { if !s.reading { s.ask_disk = .Some(.Read) } }
+    }
+}
+
+/// The disk reader was asked.
+pub fn State.start_disk(mut s: State) {
+    s.ask_disk = .None
+    s.reading = true
+    s.count = 0
+}
+
+/// Takes what the disk reader sent.
+pub fn State.hear(mut s: State, move news: nanokeep.disk.News) {
+    match move news {
+        .Count { files } => {
+            s.reading = true
+            s.count = files
+        }
+        .Growing(tree) => s.plant(move tree)
+        .Saved(tree) => {
+            s.reading = false
+            s.plant(move tree)
+        }
+        .Done(tree) => {
+            s.reading = false
+            s.plant(move tree)
+        }
+    }
+}
+
+/// Shows another tree, in the folder that was open and with the file that was marked.
+pub fn State.plant(mut s: State, move tree: nanokeep.disk.Tree) {
+    s.focus = tree.find(s.tree.below(s.focus))
+    if s.marked is .Some(file) {
+        let path = s.tree.below(file)
+        let found = tree.find(path)
+        s.marked = if tree.below(found) == path { .Some(found) } else { .None }
+    }
+    s.over = .None
+    s.tree = move tree
+    s.search()
+    s.remake()
+}
