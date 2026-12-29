@@ -182,34 +182,58 @@ pub fn Tree.trail(d: Tree, node: u32) -> Vec<u32> {
     out
 }
 
-priv fn fold(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+/// True when `want` starts at `at`.
+priv fn starts(text: [u8], at: u64, want: [u8]) -> bool {
+    for j in 0..want.len { if std.text.ascii_lower(text[at + j]) != want[j] { break false } } else { true }
+}
 
-/// True when `name` holds `want`, which must already be in lower case. Only A to Z are folded.
-priv fn holds(name: [u8], want: [u8]) -> bool {
-    if want.len > name.len { return false }
-    for i in 0..name.len - want.len + 1 {
-        let same = for j in 0..want.len { if fold(name[i + j]) != want[j] { break false } } else { true }
-        if same { return true }
+/// True when `text` holds `want`, which must already be in lower case. Only A to Z are folded.
+priv fn holds(text: [u8], want: [u8]) -> bool {
+    let last = want.len - 1
+    let at: u64 = 0
+    // Sixteen places at once: only where the first and the last letter fit can it start.
+    while at + last + 16 <= text.len {
+        let fits = (std.simd.u8x16.load_slice(text, at).to_ascii_lower() == want[0]) & (std.simd.u8x16.load_slice(text, at + last).to_ascii_lower() == want[last])
+        let bits = fits.bitmask()
+        while bits != 0 {
+            if starts(text, at + bits.trailing_zeros().to_u64(), want) { return true }
+            bits &= bits - 1
+        }
+        at += 16
+    }
+    while at + last < text.len {
+        if starts(text, at, want) { return true }
+        at += 1
     }
     false
 }
 
+/// How many nodes a search looks at together.
+priv const RUN: u64 = 256
+
 /// The `most` largest folders and files whose own name holds `query`.
 pub fn Tree.search(d: Tree, query: str, most: u64) -> Vec<Part> {
-    let want = std.bytes.Bytes.new()
-    for i in 0..query.len() { want.push_byte(fold(query.byte(i))) }
+    let want = std.text.ascii_lower_str(query)
     let out: Vec<Part> = []
-    if want.len() == 0 || most == 0 { return out }
+    if want.is_empty() || most == 0 { return out }
     let least: u64 = 0
-    for i in 1..d.nodes.len() {
-        let n = d.nodes[i]
-        if !n.known || n.bytes <= least { continue }
-        if !holds(d.raw_name(i.to_u32()), want.view_of()) { continue }
-        out.push(Part { node: i.to_u32(), bytes: n.bytes })
-        let at = out.len() - 1
-        while at > 0 && out[at - 1].bytes < out[at].bytes { out.swap(at - 1, at); at -= 1 }
-        if out.len() > most { out.truncate(most) }
-        if out.len() == most { least = out[most - 1].bytes }
+    let from: u64 = 1
+    while from < d.nodes.len() {
+        let end = std.num.min(from + RUN, d.nodes.len())
+        // The names of a settled tree stand in the order of its nodes, so one look at all of them can rule out the run.
+        let (a, z) = (d.nodes[from], d.nodes[end - 1])
+        if d.at != 0 && !holds(d.names.view_range(a.name_at.to_u64(), z.name_at.to_u64() + z.name_len.to_u64()), want) { from = end; continue }
+        for i in from..end {
+            let n = d.nodes[i]
+            if !n.known || n.bytes <= least { continue }
+            if !holds(d.raw_name(i.to_u32()), want) { continue }
+            out.push(Part { node: i.to_u32(), bytes: n.bytes })
+            let at = out.len() - 1
+            while at > 0 && out[at - 1].bytes < out[at].bytes { out.swap(at - 1, at); at -= 1 }
+            if out.len() > most { out.truncate(most) }
+            if out.len() == most { least = out[most - 1].bytes }
+        }
+        from = end
     }
     out
 }

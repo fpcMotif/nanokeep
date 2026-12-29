@@ -28,6 +28,44 @@ test "search ignores case and puts the largest first" {
     assert d.search("", 10).is_empty() && d.search("nothing", 10).is_empty()
 }
 
+test "search finds what a look at every name finds" {
+    let letters = ["a", "b", "A", "B", "z", "Z", "@", "[", "`", "{", "-"]
+    let d = Tree.new("/x")
+    let b = Batch.new()
+    let roll: u64 = 5
+    for i in 1..3000u32 {
+        roll = std.hash.mix64(roll)
+        let name = ""
+        // Mostly short names, and some that are longer than the sixteen places looked at together.
+        for _ in 0..1 + (if roll % 4 == 0 { roll >> 8 & 63 } else { roll >> 8 & 7 }) { roll = std.hash.mix64(roll); name.push(letters[roll % letters.len()]) }
+        kid(mut b, i, name, false, roll >> 20 & 1023)
+    }
+    b.listed.push(listed(b, 0, 0, 0))
+    d.merge(move b)
+    let found: u64 = 0
+    for settled in [false, true] {
+        if settled { d = std.mem.replace(mut d, Tree.new("")).settle(1) }
+        for k in 0..200u64 {
+            roll = std.hash.mix64(roll)
+            let name = d.name((roll % 2999).to_u32() + 1)
+            let from = (roll >> 16) % name.len()
+            let query = if k % 5 == 0 { "a@$k" } else { name[from..std.num.min(name.len(), from + 1 + k % 20)].clone() }
+            let all: Vec<Part> = []
+            for i in 1..d.nodes.len().to_u32() {
+                if d.bytes(i) > 0 && std.text.ascii_lower_str(d.name(i)).contains(std.text.ascii_lower_str(query)) { all.push(Part { node: i, bytes: d.bytes(i) }) }
+            }
+            all.sort_by(larger)
+            for most in [1u64, 40, 5000] {
+                let some = d.search(query, most)
+                assert some.len() == std.num.min(all.len(), most)
+                for i in 0..some.len() { assert some[i].node == all[i].node && some[i].bytes == all[i].bytes }
+            }
+            found += all.len()
+        }
+    }
+    assert found > 1000
+}
+
 test "cells cover the map in proportion and stay inside it" {
     let d = example()
     let cs = cells(d, 0, 800.0, 500.0)
