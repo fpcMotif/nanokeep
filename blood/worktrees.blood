@@ -103,13 +103,15 @@ priv fn repos_with_worktrees(home: str) -> Vec<Repo> needs { std.os.Libc, std.sy
     out
 }
 
-/// What `tool` printed, or `.None` when it failed, took too long or the scan was stopped.
-priv fn run_git(tool: str, words: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+/// What git printed, or `.None` when it failed, took too long or the scan was stopped.
+priv fn git(tool: str, dir: str, words: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(tool)
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, dir)
     for w in words { std.sys.arg(mut cmd, w) }
     cmd.env = .Some(["LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"])
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
-    let ended = child.wait_within(GIT_LIMIT_NS) catch { std.sys.IoError { .. } => .None }
+    let ended = child.wait_within(GIT_LIMIT_NS) catch { _ => .None }
     if ended.is_none() {
         (move child).abort()
         return .None
@@ -118,16 +120,10 @@ priv fn run_git(tool: str, words: Vec<str>) -> Option<str> needs { std.sys.Proce
     if out.status is .Code { code: 0 } { .Some(out.stdout) } else { .None }
 }
 
-/// `/usr/bin/git` only looks for the real git, on every call, and takes longer for that than git for most answers.
+/// `/usr/bin/git` looks for the real git on every call, and that takes longer than most answers.
 priv fn real_git() -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    let .Some(folder) = run_git(GIT, ["--exec-path"])? else { return GIT.clone() }
+    let .Some(folder) = git(GIT, "/", ["--exec-path"])? else { return GIT.clone() }
     join(folder.trim(), "git")
-}
-
-priv fn git(tool: str, dir: str, move words: Vec<str>) -> Option<str> needs { std.sys.Process } {
-    let all: Vec<str> = ["-C", dir.clone()]
-    all.append_move(words)
-    run_git(tool, all) catch { std.sys.IoError { .. } => .None }
 }
 
 priv fn linked_in(text: str) -> Vec<Linked> {
@@ -135,7 +131,8 @@ priv fn linked_in(text: str) -> Vec<Linked> {
     for field in text.split("\0") {
         if field.starts_with("worktree ") {
             let path = field["worktree ".len()..field.len()].clone()
-            out.push(Linked { main: if out.is_empty() { path.clone() } else { out[0].path.clone() }, path, head: "", branch: false, blocked: false })
+            let main = if out.is_empty() { path.clone() } else { out[0].path.clone() }
+            out.push(Linked { path, main, head: "", branch: false, blocked: false })
             continue
         }
         if out.is_empty() { continue }
@@ -147,37 +144,33 @@ priv fn linked_in(text: str) -> Vec<Linked> {
     out
 }
 
-priv fn has_commit(head: str) -> bool {
-    for c in head.chars() {
-        if c != '0' { return true }
-    }
-    false
-}
-
-/// Offers a worktree when git can remove it and no work is lost.
-priv fn check(tool: str, t: Linked) -> Gathered needs { std.os.Libc, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
-    let g = Gathered.new()
-    let there = try { is_folder(std.os.lstat(t.path)?) } catch { std.os.Errno { .. } => false }
-    if t.blocked || !has_commit(t.head) || !there { return g }
+/// Whether git can remove a worktree and no work is lost, or `.None` when git can't tell.
+priv fn is_spare(tool: str, t: Linked) -> Option<bool> needs { std.sys.Process } fails { std.sys.IoError } {
     let held = t.branch
     if !held {
-        let .Some(names) = git(tool, t.path, ["for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/tags", "refs/remotes"]) else {
-            g.skip(t.path, "git could not check it")
-            return g
-        }
+        let .Some(names) = git(tool, t.path, ["for-each-ref", "--count=1", "--contains", "HEAD", "refs/heads", "refs/tags", "refs/remotes"])? else { return .None }
         held = !names.trim().is_empty()
     }
-    let question: Vec<str> = ["status", "--porcelain", "--untracked-files=normal"]
-    // Nobody can remove a commit that only this worktree holds, so its files don't matter. A folder
-    // that never changes still tells whether git can read the worktree.
-    if !held { question.append_move(["--", ".git"]) }
-    let .Some(changes) = git(tool, t.path, question) else {
-        g.skip(t.path, "git could not check it")
-        return g
-    }
-    if held && changes.trim().is_empty() {
-        let size = measure([Root { path: t.path.clone(), dev: .None }])[0]
-        g.found.push(Item { path: t.path.clone(), repo: .Some(t.main.clone()), size })
+    let words: Vec<str> = ["status", "--porcelain", "--untracked-files=normal"]
+    // A worktree whose commit is nowhere else stays, whatever its files look like. All that is left
+    // to ask is whether git can read it, and one path that never changes answers that sooner.
+    if !held { words.append_move(["--", ".git"]) }
+    let .Some(changes) = git(tool, t.path, words)? else { return .None }
+    .Some(held && changes.trim().is_empty())
+}
+
+priv fn check(tool: str, t: Linked) -> Gathered needs { std.os.Libc, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } {
+    let g = Gathered.new()
+    let there = try { is_folder(std.os.lstat(t.path)?) } catch { _ => false }
+    // Git writes zeros for a branch that has no commit yet.
+    if t.blocked || !there || t.head.replace("0", "").is_empty() { return g }
+    match is_spare(tool, t) catch { _ => .None } {
+        .None => g.skip(t.path, "git could not check it"),
+        .Some(false) => {},
+        .Some(true) => {
+            let size = measure([Root { path: t.path.clone(), dev: .None }])[0]
+            g.found.push(Item { path: t.path.clone(), repo: .Some(t.main.clone()), size })
+        },
     }
     g
 }
@@ -187,21 +180,19 @@ pub fn spare_worktrees(home: str) -> Gathered needs { std.os.Libc, std.sys.Fs, s
     let repos = repos_with_worktrees(home)
     if repos.is_empty() { return g }
     let tool = real_git() catch {
-        std.sys.IoError { kind, path } => {
-            g.skip(GIT, "could not run, so no worktree was checked: ${io_error(std.sys.IoError { kind, path })}")
+        e => {
+            g.skip(GIT, "could not run, so no worktree was checked: ${io_error(e)}")
             return g
         },
     }
-    let lists = std.tasks.par_map_dynamic(repos, 1, |r: Repo| -> Option<str> { git(tool, r.dir, ["worktree", "list", "--porcelain", "-z"]) })
+    let lists = std.tasks.par_map_dynamic(repos, 1, |r: Repo| -> Option<str> { git(tool, r.dir, ["worktree", "list", "--porcelain", "-z"]) catch { _ => .None } })
     let trees: Vec<Linked> = []
     for i in 0..repos.len() {
         let .Some(text) = lists[i] else {
             g.skip(repos[i].dir, "git could not list its worktrees")
             continue
         }
-        // The first one is the repository itself.
-        let linked = linked_in(text)
-        for k in 1..linked.len() { trees.push(linked[k].clone()) }
+        for t in move linked_in(text) { if t.path != t.main { trees.push(t) } }
     }
     for part in move std.tasks.par_map_dynamic(trees, 1, |t: Linked| -> Gathered { check(tool, t) }) { g.append(part) }
     g

@@ -33,12 +33,6 @@ priv struct ItemJson {
 }
 
 @derive(std.Json)
-priv struct SkippedJson {
-    path: str,
-    why: str,
-}
-
-@derive(std.Json)
 priv struct SectionJson {
     name: str,
     title: str,
@@ -47,7 +41,7 @@ priv struct SectionJson {
     bytes: Option<u64>,
     files: Option<u64>,
     items: Vec<ItemJson>,
-    skipped: Vec<SkippedJson>,
+    skipped: Vec<Skipped>,
 }
 
 @derive(std.Json)
@@ -55,13 +49,6 @@ priv struct ScanJson {
     categories: Vec<SectionJson>,
     bytes: u64,
     files: u64,
-}
-
-priv fn say(text: str) needs { std.sys.Stdio } {
-    let _ = try {
-        std.sys.Stdio.write_out(text)?
-        true
-    } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn chosen(a: Args) -> Vec<Category> fails { cli.Usage } {
@@ -83,16 +70,12 @@ priv fn chosen(a: Args) -> Vec<Category> fails { cli.Usage } {
     out
 }
 
-priv fn unknown(s: Section) -> bool { s.denied && s.items.is_empty() }
-
 priv fn section_json(s: Section) -> SectionJson {
     let items: Vec<ItemJson> = []
     for i in s.items {
         items.push(ItemJson { path: i.path.clone(), repo: i.repo.clone(), bytes: i.size.bytes, files: i.size.files, newest: i.size.newest, complete: i.size.whole })
     }
-    let skipped: Vec<SkippedJson> = []
-    for k in s.skipped { skipped.push(SkippedJson { path: k.path.clone(), why: k.why.clone() }) }
-    let hidden = unknown(s)
+    let hidden = s.unknown()
     SectionJson {
         name: s.category.name.clone(),
         title: s.category.title.clone(),
@@ -101,53 +84,36 @@ priv fn section_json(s: Section) -> SectionJson {
         bytes: if hidden { .None } else { .Some(s.bytes()) },
         files: if hidden { .None } else { .Some(s.files()) },
         items,
-        skipped,
+        skipped: s.skipped.clone(),
     }
 }
 
-priv fn short(path: str, home: str) -> str {
-    let inside = "$home/"
-    if path.starts_with(inside) {
-        let rest = path[inside.len()..path.len()]
-        printable("~/$rest")
-    } else {
-        printable(path)
+/// A title, then size, files and items as far as they are given.
+priv fn row(title: str, cells: Vec<str>) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, title, 17, std.text.Char(' '))
+    for i in 0..cells.len() {
+        out.push(" ")
+        std.text.push_pad_start(mut out, cells[i], [9u64, 17, 13][i], std.text.Char(' '))
     }
-}
-
-priv fn has_worktree(s: Section) -> bool {
-    for i in s.items {
-        if i.repo.is_some() { return true }
-    }
-    false
+    out.push("\n")
+    out
 }
 
 priv fn section_text(s: Section, home: str, all: bool) -> str {
-    let title = pad_right(s.category.title, 17)
-    let size = pad_left(if unknown(s) { "unknown" } else { human(s.bytes()) }, 9)
-    let files = pad_left(counted(s.files(), "file", "files"), 17)
-    let items = pad_left(counted(s.items.len(), "item", "items"), 13)
-    let out = if unknown(s) { "$title $size\n" } else { "$title $size $files $items\n" }
+    let out = row(s.category.title, if s.unknown() { ["unknown"] } else { [human(s.bytes()), counted(s.files(), "file", "files"), counted(s.items.len(), "item", "items")] })
     if s.denied { out.push("    macOS blocked part of this category. Give your terminal Full Disk Access to include it.\n") }
-    let most = if all || s.items.len() < SHOWN { s.items.len() } else { SHOWN }
-    for i in 0..most {
-        let cell = pad_left(human(s.items[i].size.bytes), 9)
-        let path = short(s.items[i].path, home)
-        let mark = if s.items[i].size.whole { "" } else { "  (some of it could not be read)" }
-        out.push("    $cell  $path$mark\n")
+    let most = if all { s.items.len() } else { std.num.min(s.items.len(), SHOWN) }
+    for i in s.items[0..most] {
+        out.push("    ")
+        std.text.push_pad_start(mut out, human(i.size.bytes), 9, std.text.Char(' '))
+        out.push("  ${under_home(i.path, home)}${if i.size.whole { "" } else { "  (some of it could not be read)" }}\n")
     }
-    if s.items.len() > most {
-        let rest = s.items.len() - most
-        out.push("               and $rest more\n")
-    }
-    if has_worktree(s) {
+    if s.items.len() > most { out.push("               and ${s.items.len() - most} more\n") }
+    if s.items.any(|i: Item| -> bool { i.repo.is_some() }) {
         out.push("    Git removes worktrees together with the ignored files in them, such as a local .env.\n")
     }
-    for k in s.skipped {
-        let path = short(k.path, home)
-        let why = k.why.clone()
-        out.push("      skipped  $path: $why\n")
-    }
+    for k in s.skipped { out.push("      skipped  ${under_home(k.path, home)}: ${k.why}\n") }
     out
 }
 
@@ -158,31 +124,26 @@ priv fn show(sections: Vec<Section>, home: str, a: Args) needs { std.sys.Stdio }
         bytes += s.bytes()
         files += s.files()
     }
+    let out = ""
     if a.json {
         let categories: Vec<SectionJson> = []
         for s in sections { categories.push(section_json(s)) }
-        let body = std.json.encode_pretty(ScanJson { categories, bytes, files })
-        say("$body\n")
-        return
+        out = "${std.json.encode_pretty(ScanJson { categories, bytes, files })}\n"
+    } else {
+        for s in sections { out.push(section_text(s, home, a.all)) }
+        out.push("\n${row("Total", [human(bytes), counted(files, "file", "files")])}\nNothing was changed.\n")
     }
-    let out = ""
-    for s in sections { out.push(section_text(s, home, a.all)) }
-    let title = pad_right("Total", 17)
-    let size = pad_left(human(bytes), 9)
-    let count = pad_left(counted(files, "file", "files"), 17)
-    out.push("\n$title $size $count\n\nNothing was changed.\n")
-    say(out)
+    std.sys.Stdio.write_out(out) catch { _ => {} }
 }
 
 pub fn run(a: Args) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, walk.DarwinBulkSys, std.tasks.Tasks } fails { Fault, cli.Usage } {
     let verb = a.command ?? "scan"
     if verb != "scan" { fail cli.refuse("error: unrecognized command '$verb'") }
     let picked = chosen(a)?
-    let named = std.sys.Env.var("HOME") ?? ""
-    if !named.starts_with("/") { fail fault("HOME is not set to an absolute path") }
-    let home = tidy(named)
-    let tmpdir = std.sys.Env.var("TMPDIR") ?? ""
+    let from = start()
+    if !from.home.starts_with("/") { fail Fault { message: "HOME is not set to an absolute path" } }
+    let home = tidy(from.home)
     let now = std.sys.Clock.wall().ns / 1000000000
-    show(scan(picked, home, tmpdir, now), home, a)
+    show(scan(picked, home, from.tmpdir, now), home, a)
     0
 }

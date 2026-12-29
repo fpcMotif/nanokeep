@@ -4,35 +4,6 @@ pub struct Fault {
     pub message: str,
 }
 
-pub fn fault(message: str) -> Fault {
-    Fault { message: message.clone() }
-}
-
-priv fn width(s: str) -> u64 {
-    let n: u64 = 0
-    for _c in s.chars() { n += 1 }
-    n
-}
-
-pub fn pad_left(s: str, cells: u64) -> str {
-    let out = ""
-    let have = width(s)
-    if have < cells {
-        for _i in 0..(cells - have) { out.push(" ") }
-    }
-    out.push(s)
-    out
-}
-
-pub fn pad_right(s: str, cells: u64) -> str {
-    let out = s.clone()
-    let have = width(s)
-    if have < cells {
-        for _i in 0..(cells - have) { out.push(" ") }
-    }
-    out
-}
-
 pub fn printable(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     for i in 0..s.len() {

@@ -25,6 +25,9 @@ pub fn Section.files(s: Section) -> u64 {
     n
 }
 
+/// Nothing of it could be read, which is not the same as empty.
+pub fn Section.unknown(s: Section) -> bool { s.denied && s.items.is_empty() }
+
 priv fn refusal(size: Size, guarded: bool, min_age: Option<i64>) -> Option<str> {
     if size.shape == .Unread { return .Some("could not be read") }
     if guarded && size.shape == .Link { return .Some("is a symbolic link") }

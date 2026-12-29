@@ -28,15 +28,6 @@ pub fn Gathered.append(mut g: Gathered, move more: Gathered) {
     if more.denied { g.denied = true }
 }
 
-priv fn Gathered.unread(mut g: Gathered, path: str, code: i32) {
-    if code == std.os.ENOENT { return }
-    if code == std.os.EACCES || code == std.os.EPERM {
-        g.denied = true
-        return
-    }
-    g.skip(path, "could not be read: ${os_error(code)}")
-}
-
 priv struct Opened {
     dev: u64,
     entries: Vec<std.sys.DirEntry>,
@@ -58,7 +49,11 @@ priv fn open_source(path: str, mut g: Gathered) -> Option<Opened> needs { std.os
         .Some(Opened { dev: std.sys.stat_dev(st), entries: dir.list_dir()? })
     } catch {
         std.os.Errno { code } => {
-            g.unread(path, code)
+            if code == std.os.EACCES || code == std.os.EPERM {
+                g.denied = true
+            } else if code != std.os.ENOENT {
+                g.skip(path, "could not be read: ${os_error(code)}")
+            }
             .None
         },
     }
