@@ -1,0 +1,61 @@
+namespace nanokeep.disk
+
+@derive(Copy) pub enum Ask { Open, Read }
+
+pub enum News {
+    Saved(Tree)
+    Count { files: u64 }
+    Growing(Tree)
+    Done(Tree)
+}
+
+priv const FRESH_FOR_SECONDS: i64 = 3600
+priv const COUNT_EVERY_NS: u64 = 250_000_000
+priv const GROW_FIRST_NS: u64 = 100_000_000
+priv const GROW_EVERY_NS: u64 = 500_000_000
+priv const PAUSE_PER_COST: u64 = 30
+
+pub fn serve(root: str, file: str, asks: std.sync.Channel<Ask>, stop: std.sync.Atomic<bool>, news: std.sync.Channel<News>, bell: i32) needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Clock, Folder } {
+    let shown = false
+    loop {
+        let ask = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
+        if ask is .Open && load(file, root) is .Some(saved) {
+            let age = seconds_now() - saved.at
+            tell(news, bell, .Saved(move saved))
+            shown = true
+            if age >= 0 && age <= FRESH_FOR_SECONDS { continue() }
+        }
+        let count_at = std.sys.Clock.now()
+        let grow_at = count_at + GROW_FIRST_NS
+        let d = read(root, stop, { d =>
+            let now = std.sys.Clock.now()
+            let last_one_taken = news.len() == 0
+            if !shown && last_one_taken && now >= grow_at {
+                tell(news, bell, .Growing(Tree { root: d.root.clone(), nodes: d.nodes.clone(), names: d.names.clone(), files: d.files, denied: d.denied, skipped: d.skipped }))
+                let cost = std.sys.Clock.now() - now
+                grow_at = now + std.num.max(GROW_EVERY_NS, cost * PAUSE_PER_COST)
+            }
+            if now >= count_at {
+                tell(news, bell, .Count { files: d.files })
+                count_at = now + COUNT_EVERY_NS
+            }
+        })
+        if stop.load(.Acquire) { continue() }
+        let done = (move d).settle(seconds_now())
+        let _ = try done.save(file)
+        tell(news, bell, .Done(move done))
+        shown = true
+        continue()
+    }
+}
+
+pub fn read_now(root: str, stop: std.sync.Atomic<bool>) -> Tree needs { std.tasks.Tasks, std.os.Libc, std.sys.Clock, Folder } {
+    read(root, stop, { _ => () }).settle(seconds_now())
+}
+
+priv fn seconds_now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+priv fn tell(news: std.sync.Channel<News>, bell: i32, move one: News) needs { std.os.Libc } {
+    let _ = news.send(move one)
+    if bell >= 0 { std.os.write_raw_all(bell, [1u8]) catch { std.os.Errno { .. } => return } }
+}

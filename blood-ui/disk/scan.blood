@@ -104,15 +104,9 @@ priv struct Work { id: u32, path: std.bytes.Bytes }
 /// once, so only the first one found counts.
 @derive(Copy) priv struct Link { shared: u64, id: u32, bytes: u64 }
 
-pub struct Batch { listed: Vec<Listed>, kids: Vec<Kid>, links: Vec<Link>, names: std.bytes.Bytes }
+struct Batch { listed: Vec<Listed>, kids: Vec<Kid>, links: Vec<Link>, names: std.bytes.Bytes }
 
 fn Batch.new() -> Batch { Batch { listed: [], kids: [], links: [], names: std.bytes.Bytes.new() } }
-
-/// What a reader sends: parts of the tree, then `Done`.
-pub enum News {
-    Part(Batch)
-    Done
-}
 
 struct Scan {
     todo: std.sync.Channel<Work>
@@ -122,30 +116,35 @@ struct Scan {
     idle: std.sync.Atomic<u32>
 }
 
-/// Lists everything below `root` into `found` and returns once `Done` is in there too.
-/// Setting `stop` ends it early.
-pub fn read(root: str, stop: std.sync.Atomic<bool>, found: std.sync.Channel<News>) needs { std.tasks.Tasks, std.os.Libc, Folder } {
+fn read(root: str, stop: std.sync.Atomic<bool>, each: Tree -> () from { each }) -> Tree needs { std.tasks.Tasks, std.os.Libc, Folder } {
     let s = Scan { todo: std.sync.Channel.unbounded<Work>(), open: std.sync.Atomic.new(1u64), next_id: std.sync.Atomic.new(1u32), idle: std.sync.Atomic.new(0u32) }
     let path = std.bytes.Bytes.with_capacity(root.len())
     path.push_str(root)
     let _ = s.todo.send(Work { id: 0, path })
-    let n = std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS)
-    std.tasks.parallel_for(n, |_: u64| -> () { list_all(s, stop, found) })
-    let _ = found.try_send(.Done)
+    let found: std.sync.Channel<Batch> = std.sync.Channel.unbounded()
+    let d = Tree.new(root)
+    scope {
+        let workers = fork { list_below(s, stop, found) }
+        loop {
+            let batch = try { found.recv()? } catch { std.sync.ChannelClosed {} => break }
+            d.merge(move batch)
+            each(d)
+            continue()
+        }
+        workers.join_ok()
+    }
     let Scan { todo, .. } = move s
     (move todo).release()
+    (move found).release()
+    d
 }
 
-/// Reads each folder that arrives in `asks`, until it closes.
-pub fn read_on_request(asks: std.sync.Channel<str>, stop: std.sync.Atomic<bool>, found: std.sync.Channel<News>) needs { std.tasks.Tasks, std.os.Libc, Folder } {
-    loop {
-        let root = try { asks.recv()? } catch { std.sync.ChannelClosed {} => return }
-        read(root, stop, found)
-        continue()
-    }
+priv fn list_below(s: Scan, stop: std.sync.Atomic<bool>, found: std.sync.Channel<Batch>) needs { std.tasks.Tasks, std.os.Libc, Folder } {
+    std.tasks.parallel_for(std.num.clamp(std.os.cpu_count(), 2, MAX_WORKERS), |_: u64| -> () { list_all(s, stop, found) })
+    found.close()
 }
 
-priv fn list_all(s: Scan, stop: std.sync.Atomic<bool>, found: std.sync.Channel<News>) needs { std.os.Libc, Folder } {
+priv fn list_all(s: Scan, stop: std.sync.Atomic<bool>, found: std.sync.Channel<Batch>) needs { std.os.Libc, Folder } {
     let mine: Vec<Work> = []
     let buf = std.bytes.Bytes.zeroed(CHUNK)
     let out = Batch.new()
@@ -180,10 +179,9 @@ priv fn list_all(s: Scan, stop: std.sync.Atomic<bool>, found: std.sync.Channel<N
     }
 }
 
-priv fn send(found: std.sync.Channel<News>, mut out: Batch) {
+priv fn send(found: std.sync.Channel<Batch>, mut out: Batch) {
     if out.listed.is_empty() { return }
-    let full = std.mem.replace(mut out, Batch.new())
-    let _ = found.try_send(.Part(move full))
+    let _ = found.try_send(std.mem.replace(mut out, Batch.new()))
 }
 
 /// Lists one folder into `out` and puts its subfolders on `mine`.

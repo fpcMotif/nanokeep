@@ -315,6 +315,93 @@ test "a file with any one byte changed is refused or harmless" {
     assert seen > 0 && refused > raw.len()
 }
 
+priv fn served(root: str, file: str, asks: Vec<Ask>, stopped: bool, bell: i32) -> Vec<News> needs { std.tasks.Tasks, std.os.Libc, std.sys.Fs, std.sys.Clock, Folder } {
+    let ask: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    defer (move ask).release()
+    for a in asks { let _ = ask.send(a) }
+    ask.close()
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    serve(root, file, ask, std.sync.Atomic.new(stopped), news, bell)
+    (move news).into_vec()
+}
+
+priv fn kinds(news: Vec<News>) -> str {
+    let out = ""
+    for n in news {
+        let kind = match n { .Saved(_) => "saved", .Count { .. } => "count", .Growing(_) => "growing", .Done(_) => "done" }
+        if !out.ends_with(kind) { out.push(if out.is_empty() { kind } else { " $kind" }) }
+    }
+    out
+}
+
+test "the reader shows the saved tree and reads again when it is missing, old, or asked to" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_800_000_000))
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${dir.path()}/home"
+        std.sys.Fs.make_dir_all("$root/a/b")?
+        std.sys.Fs.write("$root/a/b/big.bin", Vec.filled(2_000_000, 120u8))?
+        let file = "${dir.path()}/kept/tree"
+
+        assert kinds(served(root, file, [.Open], true, -1)) == "" && !std.sys.Fs.exists(file)?
+
+        let first = served(root, file, [.Open], false, -1)
+        assert kinds(first) == "count done"
+        let .Done(done) = first[first.len() - 1] else { assert false; return }
+        let .Some(kept) = load(file, root) else { assert false; return }
+        assert kept.nodes == done.nodes && kept.at == 1_800_000_000 && done.at == kept.at && done.files == 1
+
+        assert kinds(served(root, file, [.Open], false, -1)) == "saved"
+        assert kinds(served(root, file, [.Open, .Read], false, -1)) == "saved count done"
+        assert kinds(served(root, file, [.Read, .Read], false, -1)) == "count done count done"
+
+        for (age, news) in [(3600i64, "saved"), (3601, "saved count done"), (-1, "saved count done")] {
+            let d = read_now(root, std.sync.Atomic.new(false))
+            d.at -= age
+            d.save(file)?
+            assert kinds(served(root, file, [.Open], false, -1)) == news
+        }
+
+        std.sys.Fs.write("${dir.path()}/not-a-folder", [])?
+        assert kinds(served(root, "${dir.path()}/not-a-folder/tree", [.Open], false, -1)) == "count done"
+    }
+}
+
+test "the reader shows the tree while it grows only when there is none to show" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_800_000_000))
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${dir.path()}/home"
+        for i in 0..40 { std.sys.Fs.make_dir_all("$root/${i / 10}/$i")? }
+        let news = served(root, "${dir.path()}/tree", [.Open, .Read], false, -1)
+        assert kinds(news) == "growing count done count done"
+        let .Growing(some) = news[0] else { assert false; return }
+        let .Done(all) = news[news.len() - 1] else { assert false; return }
+        assert some.at == 0 && some.nodes.len() > 1 && all.nodes.len() == 45
+        for i in 1..some.nodes.len().to_u32() { if some.nodes[i.to_u64()].known { assert all.below(all.find(some.below(i))) == some.below(i) } }
+    }
+}
+
+test "the reader rings once for each piece of news" {
+    provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${dir.path()}/home"
+        std.sys.Fs.make_dir_all("$root/a")?
+        let file = "${dir.path()}/tree"
+        let rung = "${dir.path()}/rung"
+        let bell = std.os.open(rung, std.os.O_WRONLY | std.os.O_CREAT, 0o600)?
+        let news = served(root, file, [.Open, .Open, .Read], false, bell.borrow().raw_fd())
+        std.os.close(move bell)?
+        assert news.len() >= 4 && std.sys.Fs.stat(rung)?.len == news.len()
+        let closed: i32 = 9999
+        assert kinds(served(root, file, [.Open], false, closed)) == "saved"
+    }
+}
+
 test "reading a real folder finds every byte that stat reports" {
     provide { std.sys.Host, std.os.Libc, Folder, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("nanokeep-disk")?
@@ -323,11 +410,7 @@ test "reading a real folder finds every byte that stat reports" {
         std.sys.Fs.make_dir_all("$root/a/b")?
         std.sys.Fs.write("$root/a/b/big.bin", Vec.filled(2_000_000, 120u8))?
         std.sys.Fs.write("$root/a/small.txt", Vec.filled(5, 120u8))?
-        let found: std.sync.Channel<News> = std.sync.Channel.unbounded()
-        defer (move found).release()
-        read(root, std.sync.Atomic.new(false), found)
-        let d = Tree.new(root)
-        assert d.take(found, 1_000_000_000)
+        let d = read_now(root, std.sync.Atomic.new(false))
         assert d.files == 2 && d.denied == 0
         assert d.search("big.bin", 5)[0].bytes >= 2_000_000
         assert d.bytes(0) > d.search("big.bin", 5)[0].bytes

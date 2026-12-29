@@ -34,23 +34,6 @@ pub fn Tree.new(root: str) -> Tree {
     Tree { root: root.clone(), nodes: [Node { dir: true, known: true }], names: std.bytes.Bytes.new() }
 }
 
-/// Merges what the reader found so far, for at most `budget_ns`. True once `Done` arrived.
-pub fn Tree.take(mut d: Tree, found: std.sync.Channel<News>, budget_ns: u64) -> bool {
-    let start = std.perf.now_ns()
-    while found.try_recv() is .Ok(news) {
-        match move news {
-            .Part(batch) => d.merge(move batch)
-            .Done => {
-                d.late = []
-                d.counted = Set.new()
-                return true
-            }
-        }
-        if std.perf.now_ns() - start > budget_ns { return false }
-    }
-    false
-}
-
 /// Adds one batch to the tree and to every total above it.
 fn Tree.merge(mut d: Tree, move b: Batch) {
     d.late.push(move b)
