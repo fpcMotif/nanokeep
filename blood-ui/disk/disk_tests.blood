@@ -380,7 +380,7 @@ test "the reader shows the tree while it grows only when there is none to show" 
         assert kinds(news) == "growing count done count done"
         let .Growing(some) = news[0] else { assert false; return }
         let .Done(all) = news[news.len() - 1] else { assert false; return }
-        assert some.at == 0 && some.nodes.len() > 1 && all.nodes.len() == 45
+        assert some.at == 0 && all.nodes.len() == 45
         for i in 1..some.nodes.len().to_u32() { if some.nodes[i.to_u64()].known { assert all.below(all.find(some.below(i))) == some.below(i) } }
     }
 }

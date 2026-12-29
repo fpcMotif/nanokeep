@@ -31,7 +31,10 @@ pub fn serve(root: str, file: str, asks: std.sync.Channel<Ask>, stop: std.sync.A
             let now = std.sys.Clock.now()
             let last_one_taken = news.len() == 0
             if !shown && last_one_taken && now >= grow_at {
-                tell(news, bell, .Growing(Tree { root: d.root.clone(), nodes: d.nodes.clone(), names: d.names.clone(), files: d.files, denied: d.denied, skipped: d.skipped }))
+                let reusable = Tree { root: d.root.clone(), nodes: Vec.with_capacity(d.nodes.cap()), names: std.bytes.Bytes.with_capacity(d.names.cap()), files: d.files, denied: d.denied, skipped: d.skipped }
+                reusable.nodes.append_copy(d.nodes)
+                reusable.names.push_bytes(d.names.view_of())
+                tell(news, bell, .Growing(move reusable))
                 let cost = std.sys.Clock.now() - now
                 grow_at = now + std.num.max(GROW_EVERY_NS, cost * PAUSE_PER_COST)
             }
