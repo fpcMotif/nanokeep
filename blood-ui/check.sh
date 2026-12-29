@@ -11,6 +11,7 @@ mkdir -p "$out"
 "$blood" pkg fetch
 "$blood" check --all-errors
 failed=0
+"$blood" lint blood blood-ui/disk blood-ui/app || failed=1
 for part in blood blood-ui/disk blood-ui/app blood-ui/cleanup-clots; do
     echo "== tests: $part"
     "$blood" test "$part" || failed=1
