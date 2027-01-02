@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "nanokeep-native",
+      "version": "0.1.0",
+      "path": "ext/nanokeep-native",
+      "module": "nanokeep-native"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "name": "nanokeep",
+  "cssVars": {
+    "theme": {
+      "radius": "6px"
+    },
+    "light": {
+      "background": "#1e1e20",
+      "foreground": "#ececf0",
+      "popover": "#252528",
+      "popover-foreground": "#ececf0",
+      "muted-foreground": "#9a9aa4",
+      "border": "#36363b",
+      "input": "#36363b",
+      "ring": "#7478c6",
+      "accent": "#2f2f34",
+      "panel": "#252528",
+      "stripe": "#232326",
+      "badge": "#3a3a40",
+      "warning": "#e5a445"
+    },
+    "dark": {
+      "background": "#1e1e20",
+      "foreground": "#ececf0",
+      "popover": "#252528",
+      "popover-foreground": "#ececf0",
+      "muted-foreground": "#9a9aa4",
+      "border": "#36363b",
+      "input": "#36363b",
+      "ring": "#7478c6",
+      "accent": "#2f2f34",
+      "panel": "#252528",
+      "stripe": "#232326",
+      "badge": "#3a3a40",
+      "warning": "#e5a445"
+    }
+  }
+}
