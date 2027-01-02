@@ -1,263 +1,224 @@
 use coffee::*;
 
-use crate::format::{bytes, duration};
-use crate::groups::{Show, Sort};
-use crate::state::{Line, State};
+use crate::format::{bytes, rate, uptime};
+use crate::state::{Dialog, Page, State};
+use crate::view_card::{ACCENT, BG, MUTED, RULE, TEXT, label, mono, toasts};
+use crate::{view_about, view_apps, view_clean, view_hw, view_procs};
 
-const BG: u32 = 0x1e1e20;
-const PANEL: u32 = 0x252528;
-const STRIPE: u32 = 0x232326;
-const HOVER: u32 = 0x2f2f34;
-const RULE: u32 = 0x36363b;
-const BADGE: u32 = 0x3a3a40;
-const TEXT: u32 = 0xececf0;
-const MUTED: u32 = 0x9a9aa4;
-const WARN: u32 = 0xe5a445;
-const ROW_H: f32 = 26.0;
-const GIGABYTE: u64 = 1_000_000_000;
+const SIDEBAR_W: f32 = 212.0;
 
-const COLUMNS: [(Sort, &str, f32); 8] = [
-    (Sort::Name, "Name", 0.0),
-    (Sort::Cpu, "% CPU", 64.0),
-    (Sort::Memory, "Memory", 84.0),
-    (Sort::Threads, "Threads", 64.0),
-    (Sort::Disk, "Disk", 84.0),
-    (Sort::Time, "CPU Time", 84.0),
-    (Sort::Pid, "PID", 60.0),
-    (Sort::User, "User", 96.0),
+const PAGE_SHORTCUTS: [(&str, usize); 9] = [
+    ("cmd-1", 0),
+    ("cmd-2", 1),
+    ("cmd-3", 2),
+    ("cmd-4", 3),
+    ("cmd-5", 4),
+    ("cmd-6", 5),
+    ("cmd-7", 6),
+    ("cmd-8", 7),
+    ("cmd-9", 8),
 ];
 
 impl View for State {
     fn render(&mut self, _: &mut Cx) -> Node {
-        col()
+        let mut root = stack()
             .size_full()
             .bg(rgb(BG))
-            .on_key("cmd-f", |_: &mut State, _, cx| cx.focus("search"))
+            .on_key("cmd-f", |s: &mut State, _, cx| match s.page {
+                Page::Processes => cx.focus("search"),
+                Page::Apps => cx.focus("app-search"),
+                _ => {}
+            })
+            .on_key("cmd-r", |s: &mut State, _, cx| s.start_scan(cx))
             .on_key("escape", |s: &mut State, _, cx| {
-                s.find("");
-                cx.blur();
-            })
-            .child(self.header())
-            .child(self.heads())
-            .child(if self.table.rows.is_empty() {
-                self.empty()
-            } else {
-                self.rows()
-            })
-            .child(self.footer())
+                if s.active_dialog().is_some() {
+                    s.close_dialog();
+                    return;
+                }
+                match s.page {
+                    Page::Processes => {
+                        s.find("");
+                        cx.blur();
+                    }
+                    Page::Apps => {
+                        s.find_app("");
+                        cx.blur();
+                    }
+                    _ => cx.blur(),
+                }
+            });
+
+        for (chord, idx) in PAGE_SHORTCUTS {
+            if let Some(&page) = Page::ALL.get(idx) {
+                root = root.on_key(chord, move |s: &mut State, _, cx| s.switch_page(page, cx));
+            }
+        }
+
+        let main = col()
+            .grow()
+            .min_w(0)
+            .h_full()
+            .bg(rgb(BG))
+            .child(self.active_page());
+
+        let dialog = match self.active_dialog() {
+            Some(Dialog::Quit) => Some(view_procs::dialog(self)),
+            Some(Dialog::Uninstall) => Some(view_apps::dialog(self)),
+            Some(Dialog::Clean) => Some(view_clean::dialog(self)),
+            None => None,
+        };
+
+        root.child(row().size_full().child(self.sidebar()).child(main))
+            .child(dialog)
+            .child(toasts(self))
     }
 }
 
 impl State {
-    fn header(&self) -> Node {
-        let counts = format!(
-            "{} shown in {} groups · {} in all",
-            self.table.shown,
-            self.table.groups.len(),
-            self.procs.len()
-        );
-        let shows = Show::ALL.map(Show::label);
-        let chosen = Show::ALL.iter().position(|show| *show == self.show);
-        row()
-            .key("header")
-            .h(60)
-            .shrink(0.0)
-            .pl(88)
-            .pr(20)
-            .gap(12)
-            .items_center()
-            .bg(rgb(PANEL))
-            .titlebar_drag()
+    fn active_page(&self) -> Node {
+        match self.page {
+            Page::Overview => view_hw::overview_page(self),
+            Page::Processes => view_procs::page(self),
+            Page::Cpu => view_hw::cpu_page(self),
+            Page::Memory => view_hw::memory_page(self),
+            Page::Gpu => view_hw::gpu_page(self),
+            Page::Disk => view_hw::disk_page(self),
+            Page::Network => view_hw::network_page(self),
+            Page::Energy => view_hw::energy_page(self),
+            Page::Apps => view_apps::page(self),
+            Page::Cleanup => view_clean::page(self),
+            Page::About => view_about::page(self),
+        }
+    }
+
+    fn sidebar(&self) -> Node {
+        let m = &self.metrics;
+        let mem_pct = (m.memory.used() as f64 / m.memory.total.max(1) as f64) * 100.0;
+        let apps_fig = if self.apps_loaded {
+            self.apps.len().to_string()
+        } else {
+            String::new()
+        };
+        let clean_fig = if self.cleaner.scanned {
+            bytes(self.cleaner.total())
+        } else {
+            String::new()
+        };
+
+        let meta = match (self.machine.chip.is_empty(), self.machine.boot > 0) {
+            (false, true) => format!(
+                "{} · Up {}",
+                self.machine.chip,
+                uptime(self.now_unix().saturating_sub(self.machine.boot))
+            ),
+            (false, false) => self.machine.chip.clone(),
+            (true, true) => format!(
+                "Up {}",
+                uptime(self.now_unix().saturating_sub(self.machine.boot))
+            ),
+            (true, false) => String::new(),
+        };
+
+        let nav = col()
+            .size_full()
+            .above_native()
+            .border_r(1, rgb(RULE))
+            .px(10)
+            .pb(10)
+            .gap(1)
+            .child(row().w_full().h(44).shrink(0.0).titlebar_drag())
+            .child(self.nav_item(Page::Overview, ""))
+            .child(self.nav_item(Page::Processes, &self.procs.len().to_string()))
+            .child(section_label("Hardware"))
+            .child(self.nav_item(Page::Cpu, &format!("{:.0}%", m.cpu.busy())))
+            .child(self.nav_item(Page::Memory, &format!("{mem_pct:.0}%")))
+            .child(self.nav_item(Page::Gpu, &format!("{:.0}%", m.gpu.device)))
+            .child(self.nav_item(Page::Disk, &rate(m.disk.read + m.disk.write)))
+            .child(self.nav_item(Page::Network, &rate(m.net.in_rate + m.net.out_rate)))
+            .child(self.nav_item(Page::Energy, ""))
+            .child(section_label("System"))
+            .child(self.nav_item(Page::Apps, &apps_fig))
+            .child(self.nav_item(Page::Cleanup, &clean_fig))
+            .child(self.nav_item(Page::About, ""))
+            .child(spacer())
             .child(
                 col()
-                    .grow()
-                    .min_w(0)
+                    .w_full()
+                    .px(8)
                     .gap(2)
-                    .child(label("Processes", 15.0, TEXT).bold().key("title"))
-                    .child(label(counts, 11.0, MUTED).key("counts")),
-            )
-            .child(
-                native::search_field(&self.query)
-                    .key("search")
-                    .label("Search")
-                    .w(180)
-                    .on_change(|s: &mut State, e, _| s.find(e.text)),
-            )
-            .child(
-                native::segmented(&shows, chosen.unwrap_or_default())
-                    .key("show")
-                    .label("Show")
-                    .on_change(|s: &mut State, e, _| {
-                        if let Some(show) = Show::ALL.get(e.value as usize) {
-                            s.show_only(*show);
-                        }
-                    }),
-            )
-    }
+                    .when(!self.machine.name.is_empty(), |n| {
+                        n.child(label(&self.machine.name, 12.0, TEXT).weight(600).truncate())
+                    })
+                    .when(!meta.is_empty(), |n| {
+                        n.child(label(meta, 10.5, MUTED).truncate())
+                    })
+                    .child(
+                        row()
+                            .key("sidebar-credit")
+                            .ax(Role::Button)
+                            .label("Made with Coffee")
+                            .cursor(Cursor::Pointer)
+                            .pt(3)
+                            .on_click(|_: &mut State, _, cx| cx.open_url("https://instant.coffee"))
+                            .child(label("Made with Coffee", 10.0, MUTED)),
+                    ),
+            );
 
-    fn heads(&self) -> Node {
-        row()
-            .h(26)
+        stack()
+            .w(SIDEBAR_W)
+            .h_full()
             .shrink(0.0)
-            .px(20)
-            .gap(8)
-            .items_center()
-            .border_t(1, rgb(RULE))
-            .border_b(1, rgb(RULE))
-            .children(COLUMNS.map(|(sort, title, width)| {
-                let chosen = self.sort == sort;
-                let arrow = match (chosen, sort.ascends_first() != self.reversed) {
-                    (false, _) => "",
-                    (true, true) => " ↑",
-                    (true, false) => " ↓",
-                };
-                let color = if chosen { TEXT } else { MUTED };
-                cell(
-                    sort,
-                    width,
-                    label(format!("{title}{arrow}"), 11.0, color).truncate(),
-                )
-                .key(format!("sort-{}", sort.id()))
-                .ax(Role::Button)
-                .label(title)
-                .cursor(Cursor::Pointer)
-                .on_click(move |s: &mut State, _, _| s.sort_by(sort))
-            }))
+            .child(native::sidebar_glass().size_full())
+            .child(nav)
     }
 
-    fn rows(&self) -> Node {
-        list(self.table.rows.len())
-            .key("processes")
-            .grow()
-            .indicators()
-            .item_height(ROW_H)
-            .item(|s: &State, at| match s.line(at) {
-                Some(line) => s.row(at, &line),
-                None => row().h(ROW_H),
-            })
-    }
-
-    fn row(&self, at: usize, line: &Line) -> Node {
-        let color = if line.mine { TEXT } else { MUTED };
-        let chevron = line.group.map(|id| {
-            let name = if self.expanded.contains(id) {
-                "chevron.down"
-            } else {
-                "chevron.right"
-            };
-            let id = id.to_owned();
-            row()
-                .key(format!("toggle-{}", line.key))
-                .ax(Role::Button)
-                .label(format!("Show the processes in {}", line.name))
-                .w(14)
-                .h(ROW_H)
-                .items_center()
-                .cursor(Cursor::Pointer)
-                .on_click(move |s: &mut State, _, _| s.toggle(&id))
-                .child(symbol(name).size(9).color(rgb(MUTED)))
-        });
-        let name = row()
-            .grow()
-            .min_w(0)
-            .gap(6)
-            .items_center()
-            .pl(if line.member { 20 } else { 0 })
-            .child(chevron.unwrap_or_else(|| row().w(14)))
-            .child(label(line.name, 12.0, color).truncate())
-            .when(line.count > 1, |n| {
-                n.child(
-                    row()
-                        .px(5)
-                        .h(15)
-                        .shrink(0.0)
-                        .items_center()
-                        .rounded(4)
-                        .bg(rgb(BADGE))
-                        .child(label(line.count, 10.0, MUTED)),
-                )
-            });
+    fn nav_item(&self, page: Page, figure: &str) -> Node {
+        let on = self.page == page;
         row()
-            .key(line.key.as_str())
-            .ax(Role::Row)
-            .label(line.name)
-            .h(ROW_H)
+            .key(format!("nav-{}", page.id()))
+            .ax(Role::Button)
+            .ax_selected(on)
+            .label(page.title())
             .w_full()
-            .px(20)
-            .gap(8)
-            .items_center()
-            .when(at % 2 == 1, |n| n.bg(rgb(STRIPE)))
-            .hover(|n| n.bg(rgb(HOVER)))
-            .child(name)
-            .children(COLUMNS[1..].iter().map(|&(sort, _, width)| {
-                let (value, color) = value(line, sort);
-                cell(sort, width, label(value, 11.5, color).truncate()).key(format!(
-                    "{}-{}",
-                    sort.id(),
-                    line.key
-                ))
-            }))
-    }
-
-    fn empty(&self) -> Node {
-        let message = if self.procs.is_empty() {
-            "Reading processes"
-        } else {
-            "No processes match"
-        };
-        col()
-            .key("empty")
-            .label(message)
-            .grow()
-            .items_center()
-            .justify_center()
-            .child(label(message, 12.0, MUTED))
-    }
-
-    fn footer(&self) -> Node {
-        let line = format!("{} of {} processes", self.table.shown, self.procs.len());
-        row()
             .h(28)
             .shrink(0.0)
-            .px(20)
+            .px(8)
+            .gap(8)
             .items_center()
-            .border_t(1, rgb(RULE))
-            .child(label(line, 11.0, MUTED).key("footer"))
+            .rounded(8)
+            .cursor(Cursor::Pointer)
+            .when(on, |n| n.bg(rgb(ACCENT).alpha(0.16)))
+            .when(!on, |n| n.hover(|h| h.bg(rgb(TEXT).alpha(0.06))))
+            .on_click(move |s: &mut State, _, cx| s.switch_page(page, cx))
+            .child(
+                row()
+                    .w(20)
+                    .h(20)
+                    .shrink(0.0)
+                    .items_center()
+                    .justify_center()
+                    .rounded(5)
+                    .bg(rgb(page.tint()))
+                    .child(symbol(page.icon()).size(10).color(Color::WHITE)),
+            )
+            .child(
+                label(page.title(), 12.5, if on { ACCENT } else { TEXT })
+                    .weight(if on { 600 } else { 400 })
+                    .truncate(),
+            )
+            .child(spacer())
+            .when(!figure.is_empty(), |n| {
+                n.child(mono(figure, 10.5, if on { ACCENT } else { MUTED }).shrink(0.0))
+            })
     }
 }
 
-fn value(line: &Line, sort: Sort) -> (String, u32) {
-    if !line.known && !matches!(sort, Sort::Pid | Sort::User) {
-        return ("–".to_owned(), MUTED);
-    }
-    match sort {
-        Sort::Name => (line.name.to_owned(), TEXT),
-        Sort::Cpu => (format!("{:.1}", line.cpu), TEXT),
-        Sort::Memory if line.memory > GIGABYTE => (bytes(line.memory), WARN),
-        Sort::Memory => (bytes(line.memory), TEXT),
-        Sort::Threads => (line.threads.to_string(), TEXT),
-        Sort::Disk if line.disk >= 1.0 => (format!("{}/s", bytes(line.disk as u64)), MUTED),
-        Sort::Disk => ("0".to_owned(), MUTED),
-        Sort::Time => (duration(line.time_ns), TEXT),
-        Sort::Pid => (line.pid.to_string(), MUTED),
-        Sort::User => (line.user.to_owned(), MUTED),
-    }
-}
-
-fn cell(sort: Sort, width: f32, content: Node) -> Node {
-    let cell = row().items_center();
-    let cell = if width > 0.0 {
-        cell.w(width).shrink(0.0)
-    } else {
-        cell.grow().min_w(0)
-    };
-    let cell = match sort {
-        Sort::Name | Sort::User => cell,
-        _ => cell.justify_end(),
-    };
-    cell.child(content)
-}
-
-fn label(value: impl std::fmt::Display, size: f32, color: u32) -> Node {
-    text(value).size(size).color(rgb(color))
+fn section_label(title: &str) -> Node {
+    row()
+        .w_full()
+        .shrink(0.0)
+        .px(10)
+        .pt(10)
+        .pb(3)
+        .child(label(title, 10.5, MUTED).weight(600))
 }

@@ -1,22 +1,42 @@
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use coffee::Cx;
 use nanokeep_coffee::{
+    bench,
     groups::{Show, Sort},
     open, procs,
     sample::Sampler,
     state::State,
 };
 
-static SORTS: OnceLock<usize> = OnceLock::new();
+#[derive(Clone, Copy)]
+enum Mode {
+    Live,
+    BenchReady,
+    Bench(usize),
+    BenchSort(usize),
+}
+
+static MODE: OnceLock<Mode> = OnceLock::new();
 
 const HELP: &str = "nanokeep Coffee
+  --bench-ready    Open a visible window, wait for the second sample, and print ready_at_ms=
+  --bench N        Open a visible window, wait for the second sample, and click N sort headers printing action_ms=
   --bench-sort N   Sort one held sample N times in a hidden window and print sort_work_ms= for each
 
-Cmd-F search · Cmd-Q quit";
+Cmd-1..9 pages · Cmd-F search · Cmd-R scan · Cmd-Q quit";
 
-fn parse() -> Result<(), String> {
+fn parse_count(flag: &str, value: Option<String>) -> Result<usize, String> {
+    value
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("{flag} needs a positive count"))
+}
+
+fn parse() -> Result<Mode, String> {
+    let mut mode = Mode::Live;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -24,15 +44,19 @@ fn parse() -> Result<(), String> {
                 println!("{HELP}");
                 std::process::exit(0);
             }
+            "--bench-ready" => {
+                mode = Mode::BenchReady;
+            }
+            "--bench" => {
+                mode = Mode::Bench(parse_count("--bench", args.next())?);
+            }
             "--bench-sort" => {
-                let count = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
-                SORTS.get_or_init(|| count.unwrap_or_default());
-                count.ok_or("--bench-sort needs a positive count")?;
+                mode = Mode::BenchSort(parse_count("--bench-sort", args.next())?);
             }
             other => return Err(format!("Unknown option `{other}` (try --help)")),
         }
     }
-    Ok(())
+    Ok(mode)
 }
 
 fn held() -> std::io::Result<State> {
@@ -45,7 +69,7 @@ fn held() -> std::io::Result<State> {
     Ok(state)
 }
 
-fn bench(cx: &mut Cx, sorts: usize) {
+fn bench_sort(cx: &mut Cx, sorts: usize) {
     let state = match held() {
         Ok(state) => state,
         Err(error) => {
@@ -70,18 +94,37 @@ fn bench(cx: &mut Cx, sorts: usize) {
 }
 
 fn prepare() {
-    if let Err(error) = parse() {
-        eprintln!("{error}");
-        std::process::exit(2);
-    }
-    if let Some(&sorts) = SORTS.get() {
+    let mode = match parse() {
+        Ok(mode) => mode,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    };
+    let _ = MODE.set(mode);
+    if let Mode::BenchSort(sorts) = mode {
         coffee::run_test(
             |cx| cx.stay_open_without_windows(),
-            move |cx| bench(cx, sorts),
+            move |cx| bench_sort(cx, sorts),
         );
     }
 }
 
 coffee::app!(before: || prepare(), |cx| {
-    open(cx, State::live());
+    let state = match MODE.get().copied().unwrap_or(Mode::Live) {
+        Mode::Live => State::live(),
+        Mode::BenchReady => State::live_bench(|cx, window| {
+            bench::print(bench::ready(cx, window));
+        }),
+        Mode::Bench(actions) => State::live_bench(move |cx, window| {
+            let run = bench::Bench {
+                actions,
+                out: Rc::new(bench::print),
+                done: Rc::new(|| std::process::exit(0)),
+            };
+            bench::start(cx, window, run);
+        }),
+        Mode::BenchSort(_) => return,
+    };
+    open(cx, state);
 });

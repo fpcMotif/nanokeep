@@ -2,7 +2,9 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use crate::fuzzy;
 use crate::sample::{Proc, app_name};
+use crate::usage::Ledger;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Show {
@@ -93,6 +95,7 @@ pub struct Options {
 pub struct Group {
     pub id: String,
     pub name: String,
+    pub bundle: String,
     pub user: String,
     pub pid: i32,
     pub members: Vec<usize>,
@@ -101,8 +104,10 @@ pub struct Group {
     pub threads: u32,
     pub disk: f32,
     pub time_ns: u64,
+    pub energy: f32,
     pub known: bool,
     pub mine: bool,
+    pub rank: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,21 +123,47 @@ pub struct Table {
     pub shown: usize,
 }
 
-fn matches(p: &Proc, lowered: &str) -> bool {
-    p.name.to_lowercase().contains(lowered)
-        || (!p.bundle.is_empty() && app_name(&p.bundle).to_lowercase().contains(lowered))
+fn match_score(p: &Proc, query: &str) -> Option<i32> {
+    let by_name = fuzzy::score(query, &p.name);
+    let by_app = if p.bundle.is_empty() {
+        None
+    } else {
+        fuzzy::score(query, app_name(&p.bundle))
+    };
+    match (by_name, by_app) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 impl Table {
     pub fn build(procs: &[Proc], o: &Options, expanded: &HashSet<String>) -> Table {
+        Self::build_ranked(procs, o, expanded, None, 0)
+    }
+
+    pub fn build_ranked(
+        procs: &[Proc],
+        o: &Options,
+        expanded: &HashSet<String>,
+        ledger: Option<&Ledger>,
+        now: i64,
+    ) -> Table {
         let mut groups: Vec<Group> = Vec::new();
         let mut by_key: HashMap<&str, usize> = HashMap::new();
         let mut shown = 0;
-        let lowered = o.query.to_lowercase();
+        let has_query = !o.query.is_empty();
         for (i, p) in procs.iter().enumerate() {
-            if !o.show.admits(p, o.uid) || (!lowered.is_empty() && !matches(p, &lowered)) {
+            if !o.show.admits(p, o.uid) {
                 continue;
             }
+            let rank = if has_query {
+                let Some(score) = match_score(p, &o.query) else {
+                    continue;
+                };
+                score
+            } else {
+                0
+            };
             shown += 1;
             let key = if p.bundle.is_empty() {
                 p.name.as_str()
@@ -148,8 +179,10 @@ impl Table {
                 groups.push(Group {
                     id: group_id(key),
                     name,
+                    bundle: p.bundle.clone(),
                     user: p.user.clone(),
                     pid: p.pid,
+                    rank,
                     ..Group::default()
                 });
                 groups.len() - 1
@@ -161,9 +194,18 @@ impl Table {
             g.threads += p.threads;
             g.disk += p.disk_rate;
             g.time_ns += p.cpu_time_ns;
+            g.energy += p.energy;
             g.known |= p.known;
             g.mine |= p.uid == o.uid;
             g.pid = g.pid.min(p.pid);
+            g.rank = g.rank.max(rank);
+        }
+        if has_query && let Some(ledger) = ledger {
+            for g in &mut groups {
+                if !g.bundle.is_empty() {
+                    g.rank += ledger.boost(&g.bundle, now);
+                }
+            }
         }
         for g in &mut groups {
             g.members
@@ -188,6 +230,14 @@ impl Table {
             shown,
         }
     }
+
+    pub fn group(&self, id: &str) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn pids_of(&self, g: &Group, procs: &[Proc]) -> Vec<i32> {
+        g.members.iter().map(|&m| procs[m].pid).collect()
+    }
 }
 
 pub fn group_id(key: &str) -> String {
@@ -210,6 +260,9 @@ fn by_name(a: &str, b: &str) -> Ordering {
 }
 
 fn group_order(a: &Group, b: &Group, o: &Options) -> Ordering {
+    if a.rank != b.rank {
+        return b.rank.cmp(&a.rank);
+    }
     let ord = match o.sort {
         Sort::Name => by_name(&a.name, &b.name),
         Sort::User => by_name(&a.user, &b.user),
@@ -227,5 +280,73 @@ fn group_order(a: &Group, b: &Group, o: &Options) -> Ordering {
         ord
     } else {
         ord.reverse()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(pid: i32, name: &str, bundle: &str, uid: u32, memory: u64, energy: f32) -> Proc {
+        Proc {
+            pid,
+            uid,
+            name: name.to_owned(),
+            bundle: bundle.to_owned(),
+            user: "me".to_owned(),
+            known: true,
+            memory,
+            energy,
+            ..Proc::default()
+        }
+    }
+
+    #[test]
+    fn ranked_search_uses_fuzzy_score_and_usage_boost() {
+        let procs = vec![
+            proc(
+                1,
+                "Helper",
+                "/Applications/Google Chrome.app",
+                501,
+                100,
+                1.5,
+            ),
+            proc(
+                2,
+                "Renderer",
+                "/Applications/Google Chrome.app",
+                501,
+                50,
+                2.5,
+            ),
+            proc(3, "Chrome", "/Applications/Chrome.app", 501, 10, 0.5),
+            proc(4, "Notes", "/Applications/Notes.app", 501, 9_000, 0.1),
+        ];
+        let opts = Options {
+            show: Show::Mine,
+            sort: Sort::Memory,
+            reversed: true,
+            query: "chrome".to_owned(),
+            uid: 501,
+        };
+        let table = Table::build(&procs, &opts, &HashSet::new());
+        let names: Vec<&str> = table.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Chrome", "Google Chrome"]);
+        assert_eq!(table.shown, 3);
+        let chrome_id = group_id("/Applications/Google Chrome.app");
+        let g = table.group(&chrome_id).expect("chrome group");
+        assert_eq!(g.bundle, "/Applications/Google Chrome.app");
+        assert!((g.energy - 4.0).abs() < 1e-6);
+        assert_eq!(table.pids_of(g, &procs), [1, 2]);
+
+        let mut ledger = Ledger::new("/nonexistent");
+        ledger.record("/Applications/Google Chrome.app", 1_000);
+        for _ in 0..5 {
+            ledger.pick("/Applications/Google Chrome.app");
+        }
+        let boosted = Table::build_ranked(&procs, &opts, &HashSet::new(), Some(&ledger), 1_050);
+        let names: Vec<&str> = boosted.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Google Chrome", "Chrome"]);
     }
 }
