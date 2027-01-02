@@ -1,0 +1,13 @@
+{
+  "name": "nanokeep-nsh",
+  "id": "dev.fpcmotif.nanokeep.nsh",
+  "version": "0.1.0",
+  "build": 1,
+  "appearance": "dark",
+  "theme": "theme.json",
+  "dependencies": {
+    "nanokeep-native": {
+      "path": "ext/nanokeep-native"
+    }
+  }
+}
